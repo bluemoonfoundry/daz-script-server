@@ -1928,6 +1928,12 @@ components:
           example: "srv-3f9a1c0b7d2e4a55"
         scene_revision:
           type: integer
+        script_running_ms:
+          type: integer
+          nullable: true
+          description: >-
+            How long the script now running on DAZ Studio's main thread has
+            run, in milliseconds; null when none is.
 
     HealthResponse:
       type: object
@@ -1950,6 +1956,14 @@ components:
           type: string
         scene_revision:
           type: integer
+        script_running_ms:
+          type: integer
+          nullable: true
+          description: >-
+            How long the script now running on DAZ Studio's main thread has
+            run, in milliseconds; null when none is. Once it passes 10 s, new
+            main-thread requests get 503 STUDIO_BUSY at once instead of
+            queueing behind it.
 
     MetricsResponse:
       type: object

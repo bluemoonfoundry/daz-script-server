@@ -185,7 +185,11 @@ void StatusHandler::handle(HttpContext& ctx)
     ctx.responseBody = "{\"running\":true,\"version\":\"" + m_version + "\"";
     ctx.responseBody += ",\"server_instance_id\":\"";
     ctx.responseBody.append(instanceId.constData(), instanceId.size());
-    ctx.responseBody += "\",\"scene_revision\":" + std::to_string(m_pPane->sceneRevision()) + "}";
+    ctx.responseBody += "\",\"scene_revision\":" + std::to_string(m_pPane->sceneRevision());
+    // Atomic read: lets a client that timed out see Studio is still busy (hklf).
+    const long long scriptMs = MainThreadCall::runningScriptMs();
+    ctx.responseBody += ",\"script_running_ms\":"
+        + (scriptMs >= 0 ? std::to_string(scriptMs) : std::string("null")) + "}";
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

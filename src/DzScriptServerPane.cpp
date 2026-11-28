@@ -676,6 +676,11 @@ std::string DzScriptServerPane::getHealthJson() const
 	s.append(m_serverInstanceId.constData(), m_serverInstanceId.size());
 	s += "\",\"scene_revision\":";
 	s += std::to_string(sceneRevision());
+	// Worker-safe (atomic): how long the current server script has run, so a
+	// client that timed out can tell Studio is still busy with it.
+	const long long scriptMs = MainThreadCall::runningScriptMs();
+	s += ",\"script_running_ms\":";
+	s += scriptMs >= 0 ? std::to_string(scriptMs) : std::string("null");
 	s += "}";
 	return s;
 }
@@ -743,7 +748,11 @@ bool DzScriptServerPane::isMainThreadBusy() const
 	// so poll it as a second, independent busy signal.
 	// Sampled on the main thread by pollProgressBusy(): DzProgress is not
 	// safe to call from an HTTP worker.
-	return m_progressBusy.load() != ProgressIdle;
+	if (m_progressBusy.load() != ProgressIdle) return true;
+	// A script that has run past the grace period is likely long or stuck on
+	// a dialog; anything queued now would wait the whole queue timeout behind
+	// it and then fail anyway (daz-script-server-hklf).
+	return MainThreadCall::runningScriptMs() >= ServerConfig::BUSY_SCRIPT_GRACE_MS;
 }
 
 void DzScriptServerPane::pollProgressBusy()
@@ -765,6 +774,13 @@ std::string DzScriptServerPane::mainThreadBusyMessage() const
 	// load, not a real hang. Neither DzProgress nor DzBackgroundProgress
 	// exposes a readable status/info string (setInfo() has no getter), so
 	// this is the most specific message obtainable from the SDK.
+	const long long scriptMs = MainThreadCall::runningScriptMs();
+	if (scriptMs >= ServerConfig::BUSY_SCRIPT_GRACE_MS) {
+		return "a script has been running on DAZ Studio's main thread for "
+			+ std::to_string(scriptMs / 1000)
+			+ " s (it may be long-running, or waiting on a dialog in DAZ Studio); "
+			  "wait for it to finish before sending more requests";
+	}
 	const int progress = m_progressBusy.load();
 	if (progress == ProgressBackground) {
 		return "DAZ Studio is busy loading background content (e.g. lazy-loaded/referenced scene assets)";

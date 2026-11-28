@@ -2,6 +2,7 @@
 #include "ErrorResponse.h"
 #include "JsonStd.h"
 #include "ServerConfig.h"
+#include <atomic>
 #include <exception>
 #include <QtCore/qelapsedtimer.h>
 #include <QtCore/qmetaobject.h>
@@ -18,6 +19,17 @@ struct Deferred {
 };
 QList<Deferred> g_deferred;
 
+// Monotonic start of the outermost running script, or -1. Written on the main
+// thread, read by HTTP workers (runningScriptMs()).
+std::atomic<long long> g_scriptStartMs(-1);
+
+long long monotonicNowMs()
+{
+    QElapsedTimer t;
+    t.start();
+    return t.msecsSinceReference();
+}
+
 bool repost(DzScriptServerPane* pane, Call* call)
 {
     return QMetaObject::invokeMethod(pane, "handleMainThreadCall", Qt::QueuedConnection,
@@ -27,12 +39,15 @@ bool repost(DzScriptServerPane* pane, Call* call)
 
 ScriptScope::ScriptScope()
 {
-    ++g_scriptDepth;
+    if (++g_scriptDepth == 1)
+        g_scriptStartMs.store(monotonicNowMs());
 }
 
 ScriptScope::~ScriptScope()
 {
-    if (--g_scriptDepth > 0 || g_deferred.isEmpty()) return;
+    if (--g_scriptDepth > 0) return;
+    g_scriptStartMs.store(-1);
+    if (g_deferred.isEmpty()) return;
     // The outermost script has returned: queue the held calls again, in
     // arrival order. Each is still Pending unless its worker gave up, in
     // which case runOnMainThread() just drops it.
@@ -47,6 +62,14 @@ ScriptScope::~ScriptScope()
 bool scriptRunning()
 {
     return g_scriptDepth > 0;
+}
+
+long long runningScriptMs()
+{
+    const long long start = g_scriptStartMs.load();
+    if (start < 0) return -1;
+    const long long elapsed = monotonicNowMs() - start;
+    return elapsed > 0 ? elapsed : 0;
 }
 
 void release(Call* call)

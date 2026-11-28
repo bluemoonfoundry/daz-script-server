@@ -80,6 +80,13 @@ private:
 // MAIN THREAD ONLY. True while a ScriptScope is alive.
 bool scriptRunning();
 
+// ANY THREAD. How long, in ms, the outermost server script has been running,
+// or -1 when none is. Calls posted while a script runs are held until it
+// returns, so a worker uses this to refuse a request at once (503
+// STUDIO_BUSY) instead of queueing it behind a long or stuck script
+// (daz-script-server-hklf).
+long long runningScriptMs();
+
 enum Outcome { Completed, GaveUp, PostFailed };
 
 // WORKER THREAD. Takes ownership of call (both references). Posts it to the

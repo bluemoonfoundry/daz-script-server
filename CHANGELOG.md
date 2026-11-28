@@ -4,6 +4,22 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- A script that has run for 10 s or more on DAZ Studio's main thread now makes
+  new sync requests (`/execute`, registered scripts, scene routes) fail at once
+  with 503 `STUDIO_BUSY`, saying how long it has run, instead of each one
+  waiting the whole 30 s queue timeout behind it. In a live session one stuck
+  script cost seven calls 31 s each before this. Shorter scripts still queue
+  as before. `/capabilities` serves its snapshot during such a script.
+  (daz-script-server-hklf)
+
+### Added
+
+- `/status` and `/health` report `script_running_ms`: how long the current
+  main-thread script has run, or null. Both answer without the main thread,
+  so they work while a script holds it.
+
 ## [2.18.0] - 2026-11-28
 
 Plugin, dazpy and daz-ts release: plugin and dazpy 2.18.0, daz-ts 0.3.1. A

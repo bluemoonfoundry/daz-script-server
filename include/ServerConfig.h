@@ -76,6 +76,12 @@ constexpr int HTTP_KEEP_ALIVE_TIMEOUT_SEC = 5;      // Keep-alive idle timeout i
 // Main-thread crossing: how often a waiting worker re-checks the client socket
 // and its deadline (MainThreadCall::post()).
 constexpr int MAIN_THREAD_POLL_SLICE_MS = 250;
+// A server script that has run this long makes new main-thread requests fail
+// at once with 503 STUDIO_BUSY instead of queueing behind it for the whole
+// queue timeout: it is likely long-running or stuck on a dialog. Shorter
+// scripts still queue, so back-to-back quick calls never see 503
+// (daz-script-server-hklf).
+constexpr int BUSY_SCRIPT_GRACE_MS = 10000;
 
 // SSE streams (/events, render progress). The keepalive interval is also
 // the subscriber-queue pop timeout; it must stay well under the HTTP write
