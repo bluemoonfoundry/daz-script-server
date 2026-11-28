@@ -167,8 +167,10 @@ public:
 	// the main thread). Builds only std::string/QByteArray, so worker-safe.
 	void postLog(const std::string& line);
 protected:
-	void updateActiveRequestsLabel();
-	void updateEventClientsLabel();
+	// Q_INVOKABLE: HTTP workers queue it by name (QMetaObject::invokeMethod);
+	// as a plain member that call failed and the label never refreshed (dyh1).
+	Q_INVOKABLE void updateActiveRequestsLabel();
+	Q_INVOKABLE void updateEventClientsLabel();
 
 public:
 	// Observability — called from HTTP threads (thread-safe; no Qt string ops on worker threads)

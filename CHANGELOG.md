@@ -14,6 +14,13 @@ All notable changes to DazScript Server are documented here.
   as before. `/capabilities` serves its snapshot during such a script.
   (daz-script-server-hklf)
 
+### Fixed
+
+- The pane's active-requests and event-clients labels never updated, and every
+  sync request logged `QMetaObject::invokeMethod: No such method
+  DzScriptServerPane::updateActiveRequestsLabel()` twice: both update methods
+  were plain members that HTTP workers tried to queue by name. (dyh1)
+
 ### Added
 
 - `/status` and `/health` report `script_running_ms`: how long the current
