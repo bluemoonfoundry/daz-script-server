@@ -9,6 +9,7 @@ from ._script_builder import ScriptBuilder
 
 if TYPE_CHECKING:
     from ._interaction import LimbAlignmentResult
+    from ._pose_apply import PoseResult
     from ._bone import DazBone
 
 
@@ -771,6 +772,18 @@ class DazSkeleton(DazNode):
             damping=damping,
             tolerance=tolerance,
         )
+
+    def pose_upper_body(self, **kwargs) -> PoseResult:
+        """Pose this Genesis 9 figure's upper body in one write (see :func:`dazpy._pose_apply.pose_upper_body`).
+
+        Keyword arguments: ``goal`` (one of :data:`dazpy.POSE_GOALS`) or
+        ``targets`` (free-form list), plus ``side``, ``surface`` and
+        ``allow_spine``. The solve runs in Python; Studio sees one read and
+        one write, in a single undo step.
+        """
+        from ._pose_apply import pose_upper_body
+
+        return pose_upper_body(self, **kwargs)
 
     def foot_to_target(
         self,

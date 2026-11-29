@@ -227,7 +227,11 @@ def _euler(v: Any) -> Euler:
 def rig_from_raw(raw: Mapping[str, Any]) -> PoseRig:
     """Build a :class:`PoseRig` from the read script's result (DzQuat convention)."""
     if raw.get("missing"):
-        raise UnsupportedRigError(f"Bones not found on the figure: {', '.join(raw['missing'])}.")
+        raise UnsupportedRigError(
+            "Upper-body posing supports Genesis 9 figures only. "
+            f"Looked for bones: {', '.join(G9_UPPER_BODY.read_bones())}. "
+            f"Missing: {', '.join(raw['missing'])}."
+        )
     root = raw["root"]
     bones: dict[str, RigBone] = {}
     for b in raw["bones"]:
