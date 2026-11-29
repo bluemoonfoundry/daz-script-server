@@ -1,9 +1,9 @@
 """Apply a solved upper-body pose: one read, a Python solve, one write with read-back.
 
-Studio is touched exactly twice per pose (plus the undo group's begin and
-accept): :func:`~dazpy._pose_rig.read_pose_rig` reads the chain, and a single
-script sets every changed rotation channel and hand dial, then reads back the
-effector bones so the result is confirmed against the prediction.
+Studio is touched exactly twice per pose: :func:`~dazpy._pose_rig.read_pose_rig`
+reads the chain, and a single script sets every changed rotation channel and
+hand dial inside its own undo group, then reads back the effector bones so the
+result is confirmed against the prediction.
 """
 from __future__ import annotations
 
@@ -17,12 +17,11 @@ from ._interaction_profile import ANCHOR_SURFACE_RADIUS
 from ._pose_goals import GoalPlan, SurfaceBox, custom_plan, goal_plan
 from ._pose_rig import AXES, G9_UPPER_BODY, PoseRig, RigMapping, forward_kinematics, read_pose_rig
 from ._pose_solver import (
-    G9_SPINE_WEIGHTS, PositionTarget, SolveOptions, Target, TargetResidual,
+    G9_SPINE_WEIGHTS, ContactTarget, PositionTarget, SolveOptions, Target, TargetResidual,
     _residuals_from_fk, solve_pose,
 )
 from ._scene import DazScene
 from ._script_builder import ScriptBuilder
-from ._undo import UndoGroup
 
 if TYPE_CHECKING:
     from ._skeleton import DazSkeleton
@@ -116,17 +115,29 @@ def _make_resolver(scene: DazScene, rig: PoseRig, mapping: RigMapping):
 # ── write ─────────────────────────────────────────────────────────────────
 
 def _target_bones(targets: Sequence[Target]) -> list[str]:
+    """Every bone a target measures, so the write can read them all back."""
     out: list[str] = []
     for t in targets:
-        b = t.effector.bone if isinstance(t, PositionTarget) else t.bone
-        if b not in out:
-            out.append(b)
+        if isinstance(t, ContactTarget):
+            bones = [t.effector.bone, t.anchor.bone]
+        elif isinstance(t, PositionTarget):
+            bones = [t.effector.bone]
+        else:
+            bones = [t.bone]
+        out += [b for b in bones if b not in out]
     return out
 
 
 def _write_body(rig: PoseRig, mapping: RigMapping, angles: Mapping[str, Sequence[float]],
-                fingers: Mapping[str, float], readback: Sequence[str]) -> tuple[str, list[str]]:
-    lines = ["// __pose_write__", "var _missing = [];"]
+                fingers: Mapping[str, float], readback: Sequence[str],
+                label: str) -> tuple[str, list[str]]:
+    """One script: open an undo group, set channels and dials, read back, close the group.
+
+    The group opens and closes inside this script: a ``beginUndo`` sent in a
+    separate request records nothing on DS4 (live-verified), so the pose would
+    not be undoable and Ctrl+Z would undo whatever came before it.
+    """
+    lines = ["// __pose_write__", "var _missing = [];", "beginUndo();", "try {"]
     changed: list[str] = []
     for bone, eul in angles.items():
         cur = rig.bones[bone].euler
@@ -152,8 +163,10 @@ def _write_body(rig: PoseRig, mapping: RigMapping, angles: Mapping[str, Sequence
         " for (var _i = 0; _i < _rb.length; _i++) {"
         " var _b = _node.findBone(_rb[_i]); var _p = _b.getWSPos(); var _r = _b.getWSRot();"
         " _out[_rb[_i]] = {pos: [_p.x, _p.y, _p.z], rot: {x: _r.x, y: _r.y, z: _r.z, w: _r.w}}; }"
+        f" acceptUndo({ScriptBuilder.to_js(label)});"
         " return {readback: _out, missing_dials: _missing};"
     )
+    lines.append("} catch (_e) { cancelUndo(); throw _e; }")
     return "\n".join(lines), changed
 
 
@@ -212,10 +225,9 @@ def pose_upper_body(
             fingers[name] = value
         else:
             warnings.append(f"Hand dial {name} is not on this figure; fingers skipped for it.")
-    body, changed = _write_body(rig, mapping, sol.angles, fingers, _target_bones(plan.targets))
-    label = f"Pose: {plan.label}"
-    with UndoGroup(client, label):
-        raw = client.execute(skeleton._skeleton_body(body)).value
+    body, changed = _write_body(rig, mapping, sol.angles, fingers, _target_bones(plan.targets),
+                                f"Pose: {plan.label}")
+    raw = client.execute(skeleton._skeleton_body(body)).value
     if not raw:
         raise RuntimeError("The pose write returned nothing (figure removed?).")
     for name in raw.get("missing_dials") or []:

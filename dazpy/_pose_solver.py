@@ -55,7 +55,28 @@ class DirectionTarget:
     tolerance_deg: float = 15.0
 
 
-Target = Union[PositionTarget, DirectionTarget]
+@dataclass(frozen=True)
+class ContactTarget:
+    """Bring *effector* to *anchor*, a point on another bone that moves with the body.
+
+    For contacts on the figure itself (palms under the chin), so the solver
+    can move both sides instead of chasing a point fixed in advance.
+    """
+
+    name: str
+    effector: Effector
+    anchor: Effector
+    weight: float = 1.0
+    tolerance_cm: float = 1.5
+
+
+Target = Union[PositionTarget, DirectionTarget, ContactTarget]
+
+
+def _goal_point(fk, t: PositionTarget | ContactTarget) -> Vec3:
+    if isinstance(t, ContactTarget):
+        return world_point(fk, t.anchor.bone, t.anchor.local_offset)
+    return t.point
 
 
 @dataclass(frozen=True)
@@ -114,8 +135,9 @@ def _angle_deg(a: Vec3, b: Vec3) -> float:
 def _residuals_from_fk(fk, targets: Sequence[Target]) -> list[TargetResidual]:
     out = []
     for t in targets:
-        if isinstance(t, PositionTarget):
-            err = world_point(fk, t.effector.bone, t.effector.local_offset).distance(t.point)
+        if isinstance(t, (PositionTarget, ContactTarget)):
+            err = world_point(fk, t.effector.bone, t.effector.local_offset).distance(
+                _goal_point(fk, t))
             out.append(TargetResidual(t.name, "position", err, t.tolerance_cm,
                                       err <= t.tolerance_cm))
         else:
@@ -135,8 +157,9 @@ def evaluate_residuals(rig: PoseRig, angles: Mapping[str, Euler],
 def _error_vector(fk, targets: Sequence[Target]) -> list[float]:
     e: list[float] = []
     for t in targets:
-        if isinstance(t, PositionTarget):
-            d = (world_point(fk, t.effector.bone, t.effector.local_offset) - t.point) * t.weight
+        if isinstance(t, (PositionTarget, ContactTarget)):
+            d = (world_point(fk, t.effector.bone, t.effector.local_offset)
+                 - _goal_point(fk, t)) * t.weight
         else:
             got = _unit(fk[t.bone][1].rotate(t.local_axis))
             d = (got - _unit(t.world_direction)) * (t.weight * _DIR_SCALE)
@@ -192,23 +215,25 @@ def _ancestry(rig: PoseRig) -> dict[str, set[str]]:
 def _jacobian(rig, fk, angles, variables, targets, anc) -> list[list[float]]:
     axes = _channel_axes(rig, fk, angles, variables)
     rows: list[list[float]] = []
+    zero = Vec3(0.0, 0.0, 0.0)
     for t in targets:
-        if isinstance(t, PositionTarget):
+        cols = []
+        if isinstance(t, (PositionTarget, ContactTarget)):
             bone = t.effector.bone
             p = world_point(fk, bone, t.effector.local_offset)
-            scale = t.weight
+            abone = t.anchor.bone if isinstance(t, ContactTarget) else None
+            a = world_point(fk, abone, t.anchor.local_offset) if abone else None
+            for (vb, _ax), w in zip(variables, axes):
+                c = w.cross(p - fk[vb][0]) if vb in anc[bone] else zero
+                if abone and vb in anc[abone]:     # the anchor moves too
+                    c = c - w.cross(a - fk[vb][0])
+                cols.append(c * t.weight)
         else:
             bone = t.bone
             p = _unit(fk[bone][1].rotate(t.local_axis))
             scale = t.weight * _DIR_SCALE
-        cols = []
-        for (vb, _ax), w in zip(variables, axes):
-            if vb not in anc[bone]:
-                cols.append(Vec3(0.0, 0.0, 0.0))
-            elif isinstance(t, PositionTarget):
-                cols.append(w.cross(p - fk[vb][0]) * scale)
-            else:
-                cols.append(w.cross(p) * scale)
+            for (vb, _ax), w in zip(variables, axes):
+                cols.append(w.cross(p) * scale if vb in anc[bone] else zero)
         rows += [[c.x for c in cols], [c.y for c in cols], [c.z for c in cols]]
     return rows
 

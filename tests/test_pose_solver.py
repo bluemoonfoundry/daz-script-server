@@ -147,3 +147,17 @@ def test_evaluate_residuals_matches_solution():
     targets = [_palm_target(rig)]
     sol = solve_pose(rig, targets, LEFT_ARM)
     assert evaluate_residuals(rig, sol.angles, targets) == sol.residuals
+
+
+def test_contact_target_brings_effectors_together():
+    # A target that moves with the body: the left palm meets a point on the
+    # right palm while both arms move.
+    from dazpy._pose_solver import ContactTarget
+    rig = load_rig()
+    t = ContactTarget("palms", PALM, Effector("r_hand_anchor", Vec3(0.0, 0.0, 0.0)))
+    free = LEFT_ARM + list(G9_UPPER_BODY.arms["right"])
+    start = evaluate_residuals(rig, {}, [t])[0].error
+    sol = solve_pose(rig, [t], free)
+    assert start > 50
+    assert sol.residuals[0].reached and sol.residuals[0].error < 1.5
+    assert evaluate_residuals(rig, sol.angles, [t]) == sol.residuals

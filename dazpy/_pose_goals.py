@@ -16,7 +16,7 @@ from typing import Any
 from .math3 import Vec3
 from ._interaction_profile import ANCHOR_SURFACE_RADIUS
 from ._pose_rig import HAND_DIAL_SUFFIXES, PoseRig, RigMapping, forward_kinematics
-from ._pose_solver import DirectionTarget, Effector, PositionTarget, Target
+from ._pose_solver import ContactTarget, DirectionTarget, Effector, PositionTarget, Target
 
 GOALS: tuple[str, ...] = (
     "fold_arms", "cover_face", "hand_behind_neck", "chin_in_hands", "hand_on_surface",
@@ -43,6 +43,7 @@ PALM_NORMAL_LOCAL: dict[str, Vec3] = {
 
 _ELBOW_HINT_WEIGHT = 0.3
 _ELBOW_HINT_TOL = 15.0
+_ELBOW_INSET = 5.0   # chin_in_hands: elbows at least this far in from the near edge
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,10 @@ class _Frame:
     def local(self, x: float, y: float, z: float, side: str = "left") -> Vec3:
         """A figure-frame vector; *x* is outward for *side*."""
         return (self.out(side) * x + self.up * y + self.fwd * z)
+
+    def palm_offset(self, side: str) -> float:
+        """Wrist (hand joint) to palm anchor distance."""
+        return self.p(self.m.arms[side][3]).distance(self.p(self.m.palm[side]))
 
     def palm(self, side: str) -> Effector:
         return Effector(self.m.palm[side])
@@ -213,32 +218,46 @@ def _clamp_xz(p: Vec3, box: SurfaceBox, margin: float = 2.0) -> Vec3:
     return Vec3(c(p.x, box.min.x, box.max.x), p.y, c(p.z, box.min.z, box.max.z))
 
 
+# Under the chin, in the head bone's frame (offset from the head joint, which
+# sits at the skull base): the chin is ~6 cm below and ~10 cm in front of it,
+# and a cupping palm ~3 cm below the chin. G9 adult; the head bone's frame is
+# the figure frame at rest.
+_UNDER_CHIN = (0.0, -9.0, 10.0)
+# A planted elbow can sit a little off its spot, and a chin a little off the
+# palms, and still read as "chin in hands" (judged visually at ~2 cm).
+_CHIN_ELBOW_TOL = 3.0
+_CHIN_CONTACT_TOL = 2.5
+
+
 def _chin_in_hands(f: _Frame, allow_spine: bool, surface: SurfaceBox | None = None,
                    **_: Any) -> GoalPlan:
+    """Elbows planted on the table top; palms meet under the chin wherever the lean puts it.
+
+    The palms use contact targets on the head bone, so the solver chooses how
+    far the spine and neck lean to bring the chin down to the hands.
+    """
     box = _need_surface(surface, "chin_in_hands")
     elbow_y = box.top_y + ANCHOR_SURFACE_RADIUS["elbow"]
-    edge = _near_edge_point(f, box, 15.0)
+    hip = f.p(f.m.pelvis)
+    edge = _near_edge_point(f, box, _ELBOW_INSET)
+    edge_fwd = (edge - hip).dot(f.fwd)
     targets: list[Target] = []
-    elbows = {}
     for side in SIDES:
-        across = f.shoulder(side) - f.p(f.m.pelvis)
-        lateral = f.out(side) * abs(across.dot(f.left))
-        e = _clamp_xz(Vec3(edge.x, elbow_y, edge.z) + lateral, box)
-        e = Vec3(e.x, elbow_y, e.z)
-        elbows[side] = e
-        targets.append(PositionTarget(f"{side}_elbow", f.elbow(side), e))
-    # Forearms rise from the elbows and meet under the chin.
-    mid = (elbows["left"] + elbows["right"]) * 0.5
-    fore = min(f.fore_len("left"), f.fore_len("right"))
-    half = elbows["left"].distance(elbows["right"]) * 0.5
-    rise = max(0.0, (fore * fore - half * half)) ** 0.5 * 0.9
-    palms = mid + f.up * rise
+        width = abs((f.shoulder(side) - hip).dot(f.left))
+        e = hip + f.fwd * edge_fwd + f.out(side) * width
+        e = _clamp_xz(Vec3(e.x, elbow_y, e.z), box)
+        targets.append(PositionTarget(f"{side}_elbow", f.elbow(side), Vec3(e.x, elbow_y, e.z),
+                                      tolerance_cm=_CHIN_ELBOW_TOL))
+    cx, cy, cz = _UNDER_CHIN
     for side in SIDES:
-        targets.append(PositionTarget(f"{side}_hand", f.palm(side), palms + f.out(side) * 3.0))
+        under = Vec3(cx + f.sign(side) * 3.0, cy, cz)
+        targets.append(ContactTarget(f"{side}_hand", f.palm(side), Effector(f.m.head, under),
+                                     tolerance_cm=_CHIN_CONTACT_TOL))
         targets.append(_palm_dir(f, side, f.up - f.out(side) * 0.5))
-    # Head joint sits behind and below the chin; pull it so the chin rests in the palms.
-    head_target = palms + f.up * 4.0 - f.fwd * 6.0
-    targets.append(PositionTarget("head", Effector(f.m.head), head_target, tolerance_cm=3.0))
+    # A soft hint to keep the face forward, so the neck doesn't tip the head
+    # back to meet the hands (the head still flexes chin-down into them).
+    targets.append(DirectionTarget("head_facing", f.m.head, Vec3(0.0, 0.0, 1.0), f.fwd,
+                                   weight=0.25, tolerance_deg=30.0))
     fingers = {**_fingers(f.m, "left", "cupped"), **_fingers(f.m, "right", "cupped")}
     return GoalPlan("chin_in_hands", targets, _free(f, SIDES, allow_spine), fingers)
 

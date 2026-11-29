@@ -40,11 +40,11 @@ TEST_ANGLES = {
 
 _RECORD = """(function(){
 READ_RIG_JS
-var label = FIGURE, names = NAMES, prefixes = PREFIXES, test = TEST;
+var label = FIGURE, names = NAMES, dials = DIALS, test = TEST;
 var sk = null, L = Scene.getSkeletonList();
 for (var i = 0; i < L.length; i++) { if (L[i].getLabel() == label) { sk = L[i]; break; } }
 if (!sk) return {error: "figure not found: " + label};
-var rest = _readRig(sk, names, prefixes);
+var rest = _readRig(sk, names, dials, true);
 var saved = {};
 for (var n in test) {
   if (!test.hasOwnProperty(n)) continue;
@@ -54,7 +54,7 @@ for (var n in test) {
   b.getYRotControl().setValue(test[n][1]);
   b.getZRotControl().setValue(test[n][2]);
 }
-var posed = _readRig(sk, names, prefixes);
+var posed = _readRig(sk, names, dials, true);
 var ok = true;
 for (var m in saved) {
   if (!saved.hasOwnProperty(m)) continue;
@@ -84,7 +84,7 @@ def main() -> int:
         _RECORD.replace("READ_RIG_JS", READ_RIG_JS)
         .replace("FIGURE", ScriptBuilder.to_js(a.figure))
         .replace("NAMES", ScriptBuilder.to_js(G9_UPPER_BODY.read_bones()))
-        .replace("PREFIXES", ScriptBuilder.to_js(list(G9_UPPER_BODY.dial_prefix.values())))
+        .replace("DIALS", ScriptBuilder.to_js(G9_UPPER_BODY.dial_specs()))
         .replace("TEST", ScriptBuilder.to_js(TEST_ANGLES))
     )
     res = DazClient().execute(script).value

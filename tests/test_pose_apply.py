@@ -80,13 +80,16 @@ def _skel(studio):
 
 
 def test_studio_called_read_then_one_write():
+    # Two calls: the read, then one write that opens and closes its own undo
+    # group (a group spanning separate requests records nothing on DS4).
     st = FakeStudio()
     pose_upper_body(_skel(st), goal="fold_arms")
-    assert len(st.scripts) == 4
+    assert len(st.scripts) == 2
     assert "_readRig" in st.scripts[0]
-    assert "beginUndo" in st.scripts[1]
-    assert "__pose_write__" in st.scripts[2]
-    assert "acceptUndo" in st.scripts[3]
+    w = st.scripts[1]
+    assert "__pose_write__" in w
+    assert w.index("beginUndo()") < w.index("setValue(") < w.index("acceptUndo(")
+    assert "cancelUndo()" in w
 
 
 def test_write_sets_only_changed_channels():
@@ -113,10 +116,10 @@ def test_write_sets_hand_dials():
 def test_undo_label_names_goal():
     st = FakeStudio()
     pose_upper_body(_skel(st), goal="fold_arms")
-    assert 'acceptUndo("Pose: fold_arms")' in st.calls("acceptUndo")[0]
+    assert 'acceptUndo("Pose: fold_arms")' in st.write_script
     st = FakeStudio()
     pose_upper_body(_skel(st), targets=[{"effector": "left_hand", "at": [40, 110, 95]}])
-    assert 'acceptUndo("Pose: targets")' in st.calls("acceptUndo")[0]
+    assert 'acceptUndo("Pose: targets")' in st.write_script
 
 
 def test_unreachable_still_writes_and_reports():
@@ -196,3 +199,13 @@ def test_public_exports():
                           "chin_in_hands", "hand_on_surface")
     assert dazpy.UnsupportedRigError is UnsupportedRigError
     assert dazpy.__version__ == "2.19.0"
+
+
+def test_contact_targets_are_read_back():
+    # chin_in_hands uses palm-to-head contacts: the write reads back both bones.
+    st = FakeStudio()
+    res = pose_upper_body(_skel(st), goal="chin_in_hands",
+                          surface={"min": [-60, 0, 90], "max": [60, 105, 170]})
+    rb = json.loads(re.search(r"var _rb = (\[.*?\]);", st.write_script).group(1))
+    assert "head" in rb and "l_hand_anchor" in rb
+    assert {r.name for r in res.readback} == {r.name for r in res.residuals}

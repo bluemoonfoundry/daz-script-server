@@ -34,6 +34,7 @@ LIVE_TEST_FILES = frozenset({
     "test_scene_check_live.py",             # scene check + Iray render; clears the scene
     "test_comfyui_enhance_integration.py",  # DAZ Studio + ComfyUI when reachable
     "test_sprite_matrix_integration.py",    # DAZ Studio when reachable
+    "test_pose_solver_live.py",             # pose_upper_body on a seated G9; clears the scene
     "test_performance.py",                  # load test; parse_args() at import
 })
 

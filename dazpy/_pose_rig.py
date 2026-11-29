@@ -131,6 +131,11 @@ class RigMapping:
             out += list(self.arms[side])
         return out
 
+    def dial_specs(self) -> list[list[str]]:
+        """``[hand bone, dial property]`` for every hand pose dial the solver may set."""
+        return [[self.arms[side][3], f"{self.dial_prefix[side]}{suffix}"]
+                for side in ("left", "right") for suffix in HAND_DIAL_SUFFIXES]
+
     def read_bones(self) -> list[str]:
         """Every bone :func:`read_pose_rig` reads, parents before children."""
         out = [self.pelvis, *self.spine, *self.neck, self.head]
@@ -170,12 +175,15 @@ def detect_mapping(bone_names: Iterable[str]) -> RigMapping:
     )
 
 
-# One read of the chain. ``_readRig(sk, names, prefixes)`` is shared with
+# One read of the chain. ``_readRig(sk, names, dials, withWs)`` is shared with
 # scripts/record_pose_rig_fixture.py. Plain ES3 so it runs on DS4 and DS6.
 READ_RIG_JS = r"""
 function _v3(v) { return [v.x, v.y, v.z]; }
 function _q(q) { return {x: q.x, y: q.y, z: q.z, w: q.w}; }
-function _readRig(sk, names, prefixes) {
+// dials: [[hand bone name, dial property name], ...], looked up by name (a
+// property scan of every bone costs ~0.4 s). withWs adds Studio's own world
+// transforms per bone (fixtures only; the solver doesn't need them).
+function _readRig(sk, names, dials, withWs) {
   var out = {figure_label: sk.getLabel(), bones: [], missing: [], dial_names: []};
   var first = sk.findBone(names[0]);
   var root = first ? first.getNodeParent() : sk;
@@ -186,7 +194,7 @@ function _readRig(sk, names, prefixes) {
     if (!b) { out.missing.push(names[i]); continue; }
     var p = b.getNodeParent();
     var xc = b.getXRotControl(), yc = b.getYRotControl(), zc = b.getZRotControl();
-    out.bones.push({
+    var rec = {
       name: b.getName(),
       parent: (i == 0 || !p) ? null : p.getName(),
       rotation_order: b.getRotationOrder().toString(),
@@ -196,24 +204,14 @@ function _readRig(sk, names, prefixes) {
       translation: [b.getXPosControl().getValue(), b.getYPosControl().getValue(),
                     b.getZPosControl().getValue()],
       limits: {x: [xc.getMin(), xc.getMax()], y: [yc.getMin(), yc.getMax()],
-               z: [zc.getMin(), zc.getMax()]},
-      ws_pos: _v3(b.getWSPos()),
-      ws_rot: _q(b.getWSRot())
-    });
+               z: [zc.getMin(), zc.getMax()]}
+    };
+    if (withWs) { rec.ws_pos = _v3(b.getWSPos()); rec.ws_rot = _q(b.getWSRot()); }
+    out.bones.push(rec);
   }
-  var hands = [];
-  for (var j = 0; j < names.length; j++) {
-    var hb = sk.findBone(names[j]);
-    if (hb && hb.getNumProperties) hands.push(hb);
-  }
-  var seen = {};
-  for (var h = 0; h < hands.length; h++) {
-    for (var k = 0; k < hands[h].getNumProperties(); k++) {
-      var pn = hands[h].getProperty(k).getName();
-      for (var x = 0; x < prefixes.length; x++) {
-        if (pn.indexOf(prefixes[x]) == 0 && !seen[pn]) { seen[pn] = 1; out.dial_names.push(pn); }
-      }
-    }
+  for (var d = 0; d < dials.length; d++) {
+    var hb = sk.findBone(dials[d][0]);
+    if (hb && hb.findProperty(dials[d][1])) out.dial_names.push(dials[d][1]);
   }
   return out;
 }
@@ -258,11 +256,10 @@ def rig_from_raw(raw: Mapping[str, Any]) -> PoseRig:
 
 def read_pose_rig(skeleton: DazSkeleton, mapping: RigMapping) -> PoseRig:
     """Read every bone the mapping needs, plus the hand dial names, in one ``execute``."""
-    prefixes = list(mapping.dial_prefix.values())
     body = (
         READ_RIG_JS
         + f"\nreturn _readRig(_node, {ScriptBuilder.to_js(mapping.read_bones())},"
-        f" {ScriptBuilder.to_js(prefixes)});"
+        f" {ScriptBuilder.to_js(mapping.dial_specs())}, false);"
     )
     raw = skeleton._client.execute(skeleton._skeleton_body(body)).value
     if not raw:
