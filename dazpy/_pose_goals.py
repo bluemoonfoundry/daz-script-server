@@ -1,0 +1,345 @@
+"""Goal helpers: turn a named goal or free-form targets into solver targets.
+
+The solver core knows chains, targets and limits; this module knows what
+"fold arms" or "chin in hands" means. Each helper reads only FK points of the
+rig (shoulders, elbows, head, neck) in the figure's own frame (the ``hip``
+bone's world rotation), plus a surface box where the goal needs one.
+
+Offsets and finger dial values are tuned visually against Genesis 9 "Bob".
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from .math3 import Vec3
+from ._interaction_profile import ANCHOR_SURFACE_RADIUS
+from ._pose_rig import HAND_DIAL_SUFFIXES, PoseRig, RigMapping, forward_kinematics
+from ._pose_solver import DirectionTarget, Effector, PositionTarget, Target
+
+GOALS: tuple[str, ...] = (
+    "fold_arms", "cover_face", "hand_behind_neck", "chin_in_hands", "hand_on_surface",
+)
+EFFECTORS: tuple[str, ...] = ("left_hand", "right_hand", "left_elbow", "right_elbow", "head")
+SIDES = ("left", "right")
+
+# Dial suffix -> value; unlisted suffixes are written as 0 so a preset fully
+# replaces the previous hand pose.
+FINGER_PRESETS: dict[str, dict[str, float]] = {
+    "grip": {"HandGrasp": 0.7, "FingersGrasp": 0.3, "ThumbGrasp": 0.5},
+    "flat": {"HandSpread": 0.1},
+    "relaxed": {"HandRelax": 0.6},
+    "cupped": {"HandGrasp": 0.35, "FingersGrasp": 0.2, "ThumbGrasp": 0.3},
+}
+
+# Palm outward normal in {l,r}_hand_anchor space. G9's rest (A-pose) palms
+# face down and in, perpendicular to the forearm->hand line; derived from the
+# rest fixture (anchor world rotation is identity at rest).
+PALM_NORMAL_LOCAL: dict[str, Vec3] = {
+    "left": Vec3(-0.618, -0.759, -0.206),
+    "right": Vec3(0.618, -0.759, -0.206),
+}
+
+_ELBOW_HINT_WEIGHT = 0.3
+_ELBOW_HINT_TOL = 15.0
+
+
+@dataclass(frozen=True)
+class SurfaceBox:
+    """A world-space box whose top face a hand or elbow can rest on."""
+
+    label: str
+    min: Vec3
+    max: Vec3
+
+    @property
+    def top_y(self) -> float:
+        return self.max.y
+
+
+@dataclass(frozen=True)
+class GoalPlan:
+    label: str
+    targets: list[Target]
+    free_bones: list[str]
+    fingers: dict[str, float]
+
+
+class _Frame:
+    """FK points and the figure's own axes (from the hip's world rotation)."""
+
+    def __init__(self, rig: PoseRig, mapping: RigMapping) -> None:
+        self.rig, self.m = rig, mapping
+        self.fk = forward_kinematics(rig)
+        rot = self.fk[mapping.pelvis][1]
+        self.up = rot.rotate(Vec3(0, 1, 0))
+        self.fwd = rot.rotate(Vec3(0, 0, 1))
+        self.left = rot.rotate(Vec3(1, 0, 0))
+
+    def p(self, bone: str) -> Vec3:
+        return self.fk[bone][0]
+
+    def sign(self, side: str) -> float:
+        return 1.0 if side == "left" else -1.0
+
+    def out(self, side: str) -> Vec3:
+        return self.left * self.sign(side)
+
+    def shoulder(self, side: str) -> Vec3:
+        return self.p(self.m.arms[side][1])
+
+    def upper_len(self, side: str) -> float:
+        return self.shoulder(side).distance(self.p(self.m.elbow[side]))
+
+    def fore_len(self, side: str) -> float:
+        return self.p(self.m.elbow[side]).distance(self.p(self.m.arms[side][3]))
+
+    def local(self, x: float, y: float, z: float, side: str = "left") -> Vec3:
+        """A figure-frame vector; *x* is outward for *side*."""
+        return (self.out(side) * x + self.up * y + self.fwd * z)
+
+    def palm(self, side: str) -> Effector:
+        return Effector(self.m.palm[side])
+
+    def elbow(self, side: str) -> Effector:
+        return Effector(self.m.elbow[side])
+
+
+def _fingers(mapping: RigMapping, side: str, preset: str) -> dict[str, float]:
+    if preset not in FINGER_PRESETS:
+        raise ValueError(f"Unknown fingers {preset!r}. Valid: {', '.join(FINGER_PRESETS)}.")
+    vals = FINGER_PRESETS[preset]
+    return {f"{mapping.dial_prefix[side]}{s}": float(vals.get(s, 0.0)) for s in HAND_DIAL_SUFFIXES}
+
+
+def _palm_dir(f: _Frame, side: str, world_dir: Vec3, weight: float = 0.5) -> DirectionTarget:
+    return DirectionTarget(f"{side}_palm", f.m.palm[side], PALM_NORMAL_LOCAL[side],
+                           world_dir.normalize(), weight=weight)
+
+
+def _elbow_hint(f: _Frame, side: str, direction: Vec3, reach: float = 0.9,
+                weight: float = _ELBOW_HINT_WEIGHT,
+                tolerance: float = _ELBOW_HINT_TOL) -> PositionTarget:
+    point = f.shoulder(side) + direction.normalize() * (f.upper_len(side) * reach)
+    return PositionTarget(f"{side}_elbow", f.elbow(side), point,
+                          weight=weight, tolerance_cm=tolerance)
+
+
+def _free(f: _Frame, sides: Sequence[str], allow_spine: bool) -> list[str]:
+    out = [*f.m.spine, *f.m.neck, f.m.head] if allow_spine else []
+    for s in sides:
+        out += list(f.m.arms[s])
+    return out
+
+
+def _folded_upper_arm_dir(f: _Frame, side: str) -> Vec3:
+    """Upper arm of a folded pose: down, forward, elbow a little in of the shoulder.
+
+    (G9's upper-arm Z limit stops the arm hanging straight; folded elbows sit
+    in front of the ribs.)
+    """
+    return f.local(-0.19, -0.89, 0.41, side).normalize()
+
+
+# ── goals ─────────────────────────────────────────────────────────────────
+
+def _fold_arms(f: _Frame, allow_spine: bool, **_: Any) -> GoalPlan:
+    targets: list[Target] = []
+    fingers: dict[str, float] = {}
+    for side, other in (("left", "right"), ("right", "left")):
+        hang = _folded_upper_arm_dir(f, other)
+        on_arm = f.shoulder(other) + hang * (f.upper_len(other) * 0.45)
+        # Skin point on the front-outer face of the opposite upper arm.
+        skin_dir = f.local(0.5, 0.0, 1.0, other).normalize()
+        point = on_arm + skin_dir * ANCHOR_SURFACE_RADIUS["shoulder"]
+        targets.append(PositionTarget(f"{side}_hand", f.palm(side), point))
+        targets.append(_palm_dir(f, side, -skin_dir))
+        # Full weight: the palms are placed on this predicted upper-arm line.
+        targets.append(_elbow_hint(f, side, _folded_upper_arm_dir(f, side), reach=1.0,
+                                   weight=1.0, tolerance=5.0))
+        fingers.update(_fingers(f.m, side, "grip"))
+    return GoalPlan("fold_arms", targets, _free(f, SIDES, allow_spine), fingers)
+
+
+def _cover_face(f: _Frame, allow_spine: bool, **_: Any) -> GoalPlan:
+    face = f.p(f.m.head) + f.up * 7.0 + f.fwd * (ANCHOR_SURFACE_RADIUS["head"] + 4.0)
+    targets: list[Target] = []
+    fingers: dict[str, float] = {}
+    for side in SIDES:
+        targets.append(PositionTarget(f"{side}_hand", f.palm(side), face + f.out(side) * 4.5))
+        targets.append(_palm_dir(f, side, -f.fwd))
+        targets.append(_elbow_hint(f, side, f.local(0.2, -1.0, 0.8, side)))
+        fingers.update(_fingers(f.m, side, "flat"))
+    return GoalPlan("cover_face", targets, _free(f, SIDES, allow_spine), fingers)
+
+
+def _hand_behind_neck(f: _Frame, allow_spine: bool, side: str | None = None, **_: Any) -> GoalPlan:
+    side = _need_side(side, "hand_behind_neck")
+    neck = f.p(f.m.neck[-1])
+    point = neck - f.fwd * 6.0
+    targets: list[Target] = [
+        PositionTarget(f"{side}_hand", f.palm(side), point),
+        _palm_dir(f, side, f.fwd),
+        _elbow_hint(f, side, f.local(1.0, 0.6, 0.1, side)),
+    ]
+    return GoalPlan("hand_behind_neck", targets, _free(f, [side], allow_spine),
+                    _fingers(f.m, side, "relaxed"))
+
+
+def _near_edge_point(f: _Frame, box: SurfaceBox, inset: float) -> Vec3:
+    """A point on the box's footprint, *inset* cm in from the edge nearest the figure."""
+    centre = (box.min + box.max) * 0.5
+    hip = f.p(f.m.pelvis)
+    # Walk from the box centre toward the figure until leaving the footprint.
+    to_fig = Vec3(hip.x - centre.x, 0.0, hip.z - centre.z)
+    if to_fig.length() < 1e-6:
+        return centre
+    d = to_fig.normalize()
+    ts = []
+    for axis in ("x", "z"):
+        dv = getattr(d, axis)
+        if abs(dv) > 1e-9:
+            lim = getattr(box.max, axis) if dv > 0 else getattr(box.min, axis)
+            ts.append((lim - getattr(centre, axis)) / dv)
+    t = max(0.0, min(ts) - inset)
+    return centre + d * t
+
+
+def _clamp_xz(p: Vec3, box: SurfaceBox, margin: float = 2.0) -> Vec3:
+    def c(v, lo, hi):
+        lo, hi = lo + margin, hi - margin
+        return min(hi, max(lo, v)) if lo <= hi else (lo + hi) * 0.5
+    return Vec3(c(p.x, box.min.x, box.max.x), p.y, c(p.z, box.min.z, box.max.z))
+
+
+def _chin_in_hands(f: _Frame, allow_spine: bool, surface: SurfaceBox | None = None,
+                   **_: Any) -> GoalPlan:
+    box = _need_surface(surface, "chin_in_hands")
+    elbow_y = box.top_y + ANCHOR_SURFACE_RADIUS["elbow"]
+    edge = _near_edge_point(f, box, 15.0)
+    targets: list[Target] = []
+    elbows = {}
+    for side in SIDES:
+        across = f.shoulder(side) - f.p(f.m.pelvis)
+        lateral = f.out(side) * abs(across.dot(f.left))
+        e = _clamp_xz(Vec3(edge.x, elbow_y, edge.z) + lateral, box)
+        e = Vec3(e.x, elbow_y, e.z)
+        elbows[side] = e
+        targets.append(PositionTarget(f"{side}_elbow", f.elbow(side), e))
+    # Forearms rise from the elbows and meet under the chin.
+    mid = (elbows["left"] + elbows["right"]) * 0.5
+    fore = min(f.fore_len("left"), f.fore_len("right"))
+    half = elbows["left"].distance(elbows["right"]) * 0.5
+    rise = max(0.0, (fore * fore - half * half)) ** 0.5 * 0.9
+    palms = mid + f.up * rise
+    for side in SIDES:
+        targets.append(PositionTarget(f"{side}_hand", f.palm(side), palms + f.out(side) * 3.0))
+        targets.append(_palm_dir(f, side, f.up - f.out(side) * 0.5))
+    # Head joint sits behind and below the chin; pull it so the chin rests in the palms.
+    head_target = palms + f.up * 4.0 - f.fwd * 6.0
+    targets.append(PositionTarget("head", Effector(f.m.head), head_target, tolerance_cm=3.0))
+    fingers = {**_fingers(f.m, "left", "cupped"), **_fingers(f.m, "right", "cupped")}
+    return GoalPlan("chin_in_hands", targets, _free(f, SIDES, allow_spine), fingers)
+
+
+def _hand_on_surface(f: _Frame, allow_spine: bool, side: str | None = None,
+                     surface: SurfaceBox | None = None, **_: Any) -> GoalPlan:
+    side = _need_side(side, "hand_on_surface")
+    box = _need_surface(surface, "hand_on_surface")
+    sh = f.shoulder(side)
+    p = _clamp_xz(Vec3(sh.x, box.top_y, sh.z) + f.out(side) * 5.0, box, margin=8.0)
+    point = Vec3(p.x, box.top_y + 1.0, p.z)
+    targets: list[Target] = [
+        PositionTarget(f"{side}_hand", f.palm(side), point),
+        _palm_dir(f, side, -f.up, weight=1.0),
+    ]
+    return GoalPlan("hand_on_surface", targets, _free(f, [side], allow_spine),
+                    _fingers(f.m, side, "flat"))
+
+
+_GOAL_FUNCS: dict[str, Callable[..., GoalPlan]] = {
+    "fold_arms": _fold_arms,
+    "cover_face": _cover_face,
+    "hand_behind_neck": _hand_behind_neck,
+    "chin_in_hands": _chin_in_hands,
+    "hand_on_surface": _hand_on_surface,
+}
+
+
+def _need_side(side: str | None, goal: str) -> str:
+    if side not in SIDES:
+        raise ValueError(f"Goal {goal!r} needs side='left' or side='right'.")
+    return side
+
+
+def _need_surface(surface: SurfaceBox | None, goal: str) -> SurfaceBox:
+    if surface is None:
+        raise ValueError(f"Goal {goal!r} needs a surface (a node label or a box).")
+    return surface
+
+
+def goal_plan(goal: str, rig: PoseRig, mapping: RigMapping, *, side: str | None = None,
+              surface: SurfaceBox | None = None, allow_spine: bool = True) -> GoalPlan:
+    """Targets, free bones and finger dials for a named goal (see :data:`GOALS`)."""
+    if goal not in _GOAL_FUNCS:
+        raise ValueError(f"Unknown goal {goal!r}. Valid goals: {', '.join(GOALS)}.")
+    return _GOAL_FUNCS[goal](_Frame(rig, mapping), allow_spine, side=side, surface=surface)
+
+
+# ── free-form targets ─────────────────────────────────────────────────────
+
+_NAMED_DIRS = {
+    "down": (0, -1, 0), "up": (0, 1, 0), "forward": (0, 0, 1), "back": (0, 0, -1),
+    "out": (1, 0, 0), "in": (-1, 0, 0),
+}
+
+
+def _direction(f: _Frame, spec: Any, side: str, what: str) -> Vec3:
+    if isinstance(spec, str):
+        if spec not in _NAMED_DIRS:
+            raise ValueError(f"Unknown {what} direction {spec!r}. "
+                             f"Valid: {', '.join(_NAMED_DIRS)} or [x, y, z].")
+        return f.local(*_NAMED_DIRS[spec], side=side).normalize()
+    v = Vec3.from_list(list(spec))
+    if v.length() < 1e-9:
+        raise ValueError(f"{what} direction must not be zero.")
+    return v.normalize()
+
+
+def custom_plan(targets: Sequence[Mapping[str, Any]], rig: PoseRig, mapping: RigMapping, *,
+                resolve: Callable[[Mapping[str, Any]], Vec3],
+                allow_spine: bool = True) -> GoalPlan:
+    """Solver targets from free-form entries (``effector``, ``at``, ``palm``, ``elbow``, ``fingers``).
+
+    *resolve* turns an entry's ``at`` into a world point (it receives the whole entry).
+    """
+    f = _Frame(rig, mapping)
+    out: list[Target] = []
+    fingers: dict[str, float] = {}
+    sides: list[str] = []
+    for entry in targets:
+        eff = entry.get("effector")
+        if eff not in EFFECTORS:
+            raise ValueError(f"Unknown effector {eff!r}. Valid: {', '.join(EFFECTORS)}.")
+        point = resolve(entry)
+        if eff == "head":
+            out.append(PositionTarget("head", Effector(mapping.head), point))
+            continue
+        side, part = eff.split("_")
+        if side not in sides:
+            sides.append(side)
+        if part == "elbow":
+            out.append(PositionTarget(eff, f.elbow(side), point))
+            continue
+        out.append(PositionTarget(eff, f.palm(side), point))
+        palm = entry.get("palm")
+        if palm == "toward_target":
+            out.append(_palm_dir(f, side, point - f.shoulder(side)))
+        elif palm is not None:
+            out.append(_palm_dir(f, side, _direction(f, palm, side, "palm")))
+        if entry.get("elbow") is not None:
+            out.append(_elbow_hint(f, side, _direction(f, entry["elbow"], side, "elbow")))
+        if entry.get("fingers") is not None:
+            fingers.update(_fingers(mapping, side, entry["fingers"]))
+    return GoalPlan("targets", out, _free(f, sides, allow_spine), fingers)

@@ -21,7 +21,7 @@ from ._pose_rig import AXES, Euler, PoseRig, forward_kinematics, world_point
 
 _STEP_DEG = 0.5          # central-difference step for channel axes
 _MAX_STEP_DEG = 10.0     # largest change of one channel per iteration
-_DIR_SCALE = 1.5 / math.radians(15.0)   # 15 deg of direction error ~ 1.5 cm
+_DIR_SCALE = 6.0 / math.radians(15.0)   # 15 deg of direction error ~ 6 cm at weight 1
 _STALL_CM = 0.05
 _DEG = math.pi / 180.0
 
