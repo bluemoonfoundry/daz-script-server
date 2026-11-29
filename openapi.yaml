@@ -1108,10 +1108,12 @@ paths:
         filename or dirty flag ("Save a Copy As…"). A clean scene that already
         has a file on disk is copied byte for byte (`method: "copy"`). A dirty
         scene is serialized with `Scene.saveScene()` (`"serialize"`); if that
-        changes the scene's filename, the original file is saved again to
-        restore it (`"serialize+restore"`), which also writes the unsaved
-        changes to the original file. An existing file at `path` is overwritten,
-        so retries are safe.
+        changes the scene's filename, the scene is saved to its own file again
+        to restore it (`"serialize+restore"`). The scene's own file and its
+        thumbnails are copied aside first and put back afterwards, so they keep
+        their contents (`original_preserved: true`) and the unsaved changes
+        stay unsaved. An existing file at `path` is overwritten, so retries are
+        safe.
       operationId: saveSceneCopy
       security:
         - apiToken: []
@@ -1337,6 +1339,12 @@ components:
           type: string
           enum: [copy, serialize, serialize+restore]
           description: How the copy was produced (see the route description)
+        original_preserved:
+          type: boolean
+          enum: [true]
+          description: |
+            Present with `serialize+restore` when the scene's own file was put
+            back as it was before the call
 
     RenderVariant:
       type: object

@@ -16,6 +16,15 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- `POST /scene/save-copy` no longer overwrites the scene's own file when the
+  scene has unsaved changes. Restoring the scene's filename takes a second
+  `saveScene()` to the original path, which saved the unsaved changes there
+  (in a live session a copy to another folder replaced the source `.duf`).
+  The handler now copies the original file and its thumbnails aside before
+  saving and puts them back afterwards, and reports `original_preserved: true`.
+  If the file cannot be put back, the call fails with 500 and names the temp
+  copy that holds the previous contents.
+
 - The pane's active-requests and event-clients labels never updated, and every
   sync request logged `QMetaObject::invokeMethod: No such method
   DzScriptServerPane::updateActiveRequestsLabel()` twice: both update methods

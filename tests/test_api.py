@@ -1903,9 +1903,8 @@ class TestSceneEventFilter(unittest.TestCase):
 # ─── Scene save-copy ─────────────────────────────────────────────────────────
 
 class TestSaveCopy(unittest.TestCase):
-    """POST /scene/save-copy. Only the clean-scene path is exercised live: it is
-    a plain file copy. With unsaved changes the handler re-saves over the
-    scene's own file, so the test skips rather than touch the user's scene."""
+    """POST /scene/save-copy. A clean scene is a plain file copy. With unsaved
+    changes the handler saves twice and must put the scene's own file back."""
 
     def test_missing_path_is_400(self):
         r = requests.post(f"{BASE_URL}/scene/save-copy", headers=auth_headers(),
@@ -1929,6 +1928,38 @@ class TestSaveCopy(unittest.TestCase):
             self.assertEqual(body.get("path"), dest)
             with open(state["result"]["file"], "rb") as a, open(dest, "rb") as b:
                 self.assertEqual(a.read(), b.read())
+
+    def test_unsaved_changes_leave_the_scene_file_alone(self):
+        query = iife("return {file: Scene.getFilename(), dirty: Scene.needsSave()};")
+        state = execute(script=query).json()
+        self.assertTrue(state.get("success"), state)
+        source = state["result"]["file"]
+        if not source or not state["result"]["dirty"] or not os.path.isfile(source):
+            self.skipTest("needs a saved scene with unsaved changes")
+        with open(source, "rb") as f:
+            before = f.read()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "copy.duf").replace("\\", "/")
+                r = requests.post(f"{BASE_URL}/scene/save-copy", headers=auth_headers(),
+                                  json={"path": dest}, timeout=120)
+                self.assertEqual(r.status_code, 200, r.text)
+                body = r.json()
+                self.assertTrue(os.path.isfile(dest), body)
+                if body.get("method") == "serialize+restore":
+                    self.assertIs(body.get("original_preserved"), True, body)
+            with open(source, "rb") as f:
+                self.assertEqual(f.read(), before, "save-copy changed the scene's own file")
+            after = execute(script=query).json()["result"]
+            self.assertEqual(after["file"], source)
+            self.assertTrue(after["dirty"], "unsaved changes were marked as saved")
+        finally:
+            # An unfixed plugin overwrites the file; never leave the user's scene changed.
+            with open(source, "rb") as f:
+                changed = f.read() != before
+            if changed:
+                with open(source, "wb") as f:
+                    f.write(before)
 
 
 # ─── Geometry frames ─────────────────────────────────────────────────────────
