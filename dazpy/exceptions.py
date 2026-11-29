@@ -166,6 +166,14 @@ class AmbiguousNodeError(DazError):
         )
 
 
+class UnsupportedRigError(DazError):
+    """Raised when a figure's rig isn't one a posing helper supports.
+
+    The upper-body pose solver supports Genesis 9 only; the message names
+    the bones that were looked for and not found. Nothing is changed.
+    """
+
+
 class PropertyNotFoundError(DazError):
     """Raised when a node has no property matching the requested name."""
 
