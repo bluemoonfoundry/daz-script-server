@@ -209,3 +209,11 @@ def test_contact_targets_are_read_back():
     rb = json.loads(re.search(r"var _rb = (\[.*?\]);", st.write_script).group(1))
     assert "head" in rb and "l_hand_anchor" in rb
     assert {r.name for r in res.readback} == {r.name for r in res.residuals}
+
+
+def test_arm_reachable_goal_leaves_the_spine_alone():
+    st = FakeStudio()
+    res = pose_upper_body(_skel(st), goal="hand_on_surface", side="left", surface=TABLE)
+    bones = {b for b, _axis, _v in _SET.findall(st.write_script)}
+    assert res.reached
+    assert not bones & {"spine1", "spine2", "spine3", "spine4", "neck1", "neck2", "head"}

@@ -120,3 +120,25 @@ def test_custom_plan_rejects_bad_effector():
                     resolve=lambda e: Vec3(0, 0, 0))
     for name in ("left_hand", "right_hand", "left_elbow", "right_elbow", "head"):
         assert name in str(e.value)
+
+
+def test_body_contact_goals_anchor_palms_on_the_body():
+    # Targets on the figure itself move with the spine: cover_face anchors the
+    # palms on the head bone, hand_behind_neck on a neck bone.
+    from dazpy._pose_solver import ContactTarget
+    face = _plan("cover_face")
+    anchors = {t.name: t.anchor.bone for t in face.targets if isinstance(t, ContactTarget)}
+    assert anchors == {"left_hand": "head", "right_hand": "head"}
+    neck = _plan("hand_behind_neck", side="left")
+    anchors = {t.name: t.anchor.bone for t in neck.targets if isinstance(t, ContactTarget)}
+    assert anchors == {"left_hand": "neck2"}
+
+
+def test_arm_goals_stiffen_the_spine():
+    # Goals the arms can do alone make the spine stiffer than the default lean.
+    from dazpy._pose_solver import G9_SPINE_WEIGHTS
+    for goal, kw in (("cover_face", {}), ("hand_behind_neck", {"side": "left"}),
+                     ("hand_on_surface", {"side": "left", "surface": TABLE})):
+        plan = _plan(goal, **kw)
+        for b in ("spine1", "spine2", "spine3"):
+            assert plan.stiffness[b] > G9_SPINE_WEIGHTS[b], (goal, b)

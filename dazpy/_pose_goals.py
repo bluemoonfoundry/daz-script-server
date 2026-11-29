@@ -10,7 +10,7 @@ Offsets and finger dial values are tuned visually against Genesis 9 "Bob".
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .math3 import Vec3
@@ -33,13 +33,23 @@ FINGER_PRESETS: dict[str, dict[str, float]] = {
     "cupped": {"HandGrasp": 0.35, "FingersGrasp": 0.2, "ThumbGrasp": 0.3},
 }
 
-# Palm outward normal in {l,r}_hand_anchor space. G9's rest (A-pose) palms
-# face down and in, perpendicular to the forearm->hand line; derived from the
-# rest fixture (anchor world rotation is identity at rest).
+# Palm outward normal in {l,r}_hand_anchor space: the hand bone's oriented -Y
+# axis (its X runs wrist->fingers, +Y is the back of the hand). G9's rest
+# (A-pose) palms face down and in; anchor world rotation is identity at rest.
 PALM_NORMAL_LOCAL: dict[str, Vec3] = {
-    "left": Vec3(-0.618, -0.759, -0.206),
-    "right": Vec3(0.618, -0.759, -0.206),
+    "left": Vec3(-0.667, -0.744, -0.02),
+    "right": Vec3(0.667, -0.744, -0.02),
 }
+
+# Body points, as offsets in a bone's frame (G9 adult; the figure frame at
+# rest): in front of the face from the head joint (skull base), and behind
+# the neck from neck2.
+_FACE_FROM_HEAD = (4.5, 6.0, 12.0)        # x is mirrored per side
+_BEHIND_NECK = (3.0, 8.0, -(ANCHOR_SURFACE_RADIUS["neck"] + 1.0))   # x mirrored per side
+
+# Goals the arms can do alone: the spine and neck stay near where they are.
+_ARMS_FIRST = {"spine1": 8.0, "spine2": 6.0, "spine3": 6.0, "spine4": 12.0,
+               "neck1": 8.0, "neck2": 8.0, "head": 8.0}
 
 _ELBOW_HINT_WEIGHT = 0.3
 _ELBOW_HINT_TOL = 15.0
@@ -61,10 +71,13 @@ class SurfaceBox:
 
 @dataclass(frozen=True)
 class GoalPlan:
+    """What to solve for. *stiffness* overrides the solver's per-bone weights."""
+
     label: str
     targets: list[Target]
     free_bones: list[str]
     fingers: dict[str, float]
+    stiffness: dict[str, float] = field(default_factory=dict)
 
 
 class _Frame:
@@ -167,29 +180,40 @@ def _fold_arms(f: _Frame, allow_spine: bool, **_: Any) -> GoalPlan:
     return GoalPlan("fold_arms", targets, _free(f, SIDES, allow_spine), fingers)
 
 
+def _face_forward(f: _Frame) -> DirectionTarget:
+    """Soft hint: keep the face pointing forward (no tipping back or sideways)."""
+    return DirectionTarget("head_facing", f.m.head, Vec3(0.0, 0.0, 1.0), f.fwd,
+                           weight=0.25, tolerance_deg=30.0)
+
+
 def _cover_face(f: _Frame, allow_spine: bool, **_: Any) -> GoalPlan:
-    face = f.p(f.m.head) + f.up * 7.0 + f.fwd * (ANCHOR_SURFACE_RADIUS["head"] + 4.0)
+    # Contacts on the head bone, so the palms stay on the face if the head moves.
     targets: list[Target] = []
     fingers: dict[str, float] = {}
+    x, y, z = _FACE_FROM_HEAD
     for side in SIDES:
-        targets.append(PositionTarget(f"{side}_hand", f.palm(side), face + f.out(side) * 4.5))
+        on_face = Effector(f.m.head, Vec3(x * f.sign(side), y, z))
+        targets.append(ContactTarget(f"{side}_hand", f.palm(side), on_face))
         targets.append(_palm_dir(f, side, -f.fwd))
         targets.append(_elbow_hint(f, side, f.local(0.2, -1.0, 0.8, side)))
         fingers.update(_fingers(f.m, side, "flat"))
-    return GoalPlan("cover_face", targets, _free(f, SIDES, allow_spine), fingers)
+    targets.append(_face_forward(f))
+    return GoalPlan("cover_face", targets, _free(f, SIDES, allow_spine), fingers,
+                    dict(_ARMS_FIRST))
 
 
 def _hand_behind_neck(f: _Frame, allow_spine: bool, side: str | None = None, **_: Any) -> GoalPlan:
     side = _need_side(side, "hand_behind_neck")
-    neck = f.p(f.m.neck[-1])
-    point = neck - f.fwd * 6.0
+    bx, by, bz = _BEHIND_NECK
+    behind = Effector(f.m.neck[-1], Vec3(bx * f.sign(side), by, bz))
     targets: list[Target] = [
-        PositionTarget(f"{side}_hand", f.palm(side), point),
+        ContactTarget(f"{side}_hand", f.palm(side), behind),
         _palm_dir(f, side, f.fwd),
         _elbow_hint(f, side, f.local(1.0, 0.6, 0.1, side)),
+        _face_forward(f),
     ]
     return GoalPlan("hand_behind_neck", targets, _free(f, [side], allow_spine),
-                    _fingers(f.m, side, "relaxed"))
+                    _fingers(f.m, side, "relaxed"), dict(_ARMS_FIRST))
 
 
 def _near_edge_point(f: _Frame, box: SurfaceBox, inset: float) -> Vec3:
@@ -274,7 +298,7 @@ def _hand_on_surface(f: _Frame, allow_spine: bool, side: str | None = None,
         _palm_dir(f, side, -f.up, weight=1.0),
     ]
     return GoalPlan("hand_on_surface", targets, _free(f, [side], allow_spine),
-                    _fingers(f.m, side, "flat"))
+                    _fingers(f.m, side, "flat"), dict(_ARMS_FIRST))
 
 
 _GOAL_FUNCS: dict[str, Callable[..., GoalPlan]] = {

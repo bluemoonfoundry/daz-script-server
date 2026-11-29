@@ -369,3 +369,34 @@ def _dls_step(jac, err, q, q0, limits, stiff, lam, rest2) -> list[float]:
             break
         active = [j for j in active if j not in blocked]
     return step
+
+
+def _score(sol: PoseSolution) -> tuple[bool, float]:
+    return (sol.converged, -sum(r.error / r.tolerance for r in sol.residuals))
+
+
+def solve_staged(rig: PoseRig, targets: Sequence[Target], free_bones: Sequence[str],
+                 options: SolveOptions = SolveOptions(), *,
+                 body_bones: Sequence[str] = ()) -> PoseSolution:
+    """Solve with the limbs first; free the *body_bones* (spine, neck) only if needed.
+
+    If the non-body bones alone meet every target, the body stays exactly as
+    it was. Otherwise all *free_bones* are solved from the current pose and
+    the better of the two attempts is returned. ``angles`` always covers every
+    free bone.
+    """
+    body = set(body_bones)
+    limbs = [b for b in free_bones if b not in body]
+    if not limbs or len(limbs) == len(free_bones):
+        return solve_pose(rig, targets, free_bones, options)
+    first = solve_pose(rig, targets, limbs, options)
+    keep = {b: rig.bones[b].euler for b in free_bones if b in body}
+    if first.converged:
+        return PoseSolution({**first.angles, **keep}, first.residuals, first.iterations,
+                            True, first.solve_ms)
+    second = solve_pose(rig, targets, free_bones, options)
+    total_ms = first.solve_ms + second.solve_ms
+    iters = first.iterations + second.iterations
+    if _score(second) >= _score(first):
+        return PoseSolution(second.angles, second.residuals, iters, second.converged, total_ms)
+    return PoseSolution({**first.angles, **keep}, first.residuals, iters, False, total_ms)

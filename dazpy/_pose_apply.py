@@ -18,7 +18,7 @@ from ._pose_goals import GoalPlan, SurfaceBox, custom_plan, goal_plan
 from ._pose_rig import AXES, G9_UPPER_BODY, PoseRig, RigMapping, forward_kinematics, read_pose_rig
 from ._pose_solver import (
     G9_SPINE_WEIGHTS, ContactTarget, PositionTarget, SolveOptions, Target, TargetResidual,
-    _residuals_from_fk, solve_pose,
+    _residuals_from_fk, solve_staged,
 )
 from ._scene import DazScene
 from ._script_builder import ScriptBuilder
@@ -214,8 +214,10 @@ def pose_upper_body(
                            resolve=_make_resolver(scene, rig, mapping), allow_spine=allow_spine)
     t_read = time.perf_counter()
 
-    sol = solve_pose(rig, plan.targets, plan.free_bones,
-                     SolveOptions(bone_weights=G9_SPINE_WEIGHTS))
+    # Limbs first; the spine and neck move only if the arms can't do it alone.
+    sol = solve_staged(rig, plan.targets, plan.free_bones,
+                       SolveOptions(bone_weights={**G9_SPINE_WEIGHTS, **plan.stiffness}),
+                       body_bones=[*mapping.spine, *mapping.neck, mapping.head])
     t_solve = time.perf_counter()
 
     warnings: list[str] = []

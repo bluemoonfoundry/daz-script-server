@@ -161,3 +161,28 @@ def test_contact_target_brings_effectors_together():
     assert start > 50
     assert sol.residuals[0].reached and sol.residuals[0].error < 1.5
     assert evaluate_residuals(rig, sol.angles, [t]) == sol.residuals
+
+
+SPINE_NECK = ("spine1", "spine2", "spine3", "spine4", "neck1", "neck2", "head")
+
+
+def test_staged_solve_keeps_spine_still_when_arms_reach():
+    from dazpy._pose_solver import solve_staged
+    rig = load_rig()
+    free = G9_UPPER_BODY.free_bones(allow_spine=True)
+    sol = solve_staged(rig, [_palm_target(rig)], free, body_bones=SPINE_NECK)
+    assert sol.converged
+    assert set(sol.angles) == set(free)
+    for b in SPINE_NECK:
+        assert sol.angles[b] == rig.bones[b].euler, b
+
+
+def test_staged_solve_uses_spine_when_needed():
+    from dazpy._pose_solver import solve_staged
+    rig = load_rig()
+    head = forward_kinematics(rig)["head"][0]
+    target = PositionTarget("head", Effector("head"), head + Vec3(0.0, -8.0, 25.0))
+    sol = solve_staged(rig, [target], G9_UPPER_BODY.free_bones(allow_spine=True),
+                       SolveOptions(bone_weights=G9_SPINE_WEIGHTS), body_bones=SPINE_NECK)
+    assert sol.converged
+    assert sol.angles["spine2"][0] > 3.0
