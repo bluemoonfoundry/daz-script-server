@@ -51,7 +51,7 @@ _BEHIND_NECK = (3.0, 8.0, -(ANCHOR_SURFACE_RADIUS["neck"] + 1.0))   # x mirrored
 _ARMS_FIRST = {"spine1": 8.0, "spine2": 6.0, "spine3": 6.0, "spine4": 12.0,
                "neck1": 8.0, "neck2": 8.0, "head": 8.0}
 
-_ELBOW_HINT_WEIGHT = 0.3
+_ELBOW_HINT_WEIGHT = 0.15
 _ELBOW_HINT_TOL = 15.0
 _ELBOW_INSET = 5.0   # chin_in_hands: elbows at least this far in from the near edge
 
@@ -113,6 +113,10 @@ class _Frame:
         """A figure-frame vector; *x* is outward for *side*."""
         return (self.out(side) * x + self.up * y + self.fwd * z)
 
+    def head_facing(self) -> Vec3:
+        """Where the face points now (the head bone's +Z), so hints keep the user's head."""
+        return self.fk[self.m.head][1].rotate(Vec3(0.0, 0.0, 1.0))
+
     def palm_offset(self, side: str) -> float:
         """Wrist (hand joint) to palm anchor distance."""
         return self.p(self.m.arms[side][3]).distance(self.p(self.m.palm[side]))
@@ -138,10 +142,11 @@ def _palm_dir(f: _Frame, side: str, world_dir: Vec3, weight: float = 0.5) -> Dir
 
 def _elbow_hint(f: _Frame, side: str, direction: Vec3, reach: float = 0.9,
                 weight: float = _ELBOW_HINT_WEIGHT,
-                tolerance: float = _ELBOW_HINT_TOL) -> PositionTarget:
+                tolerance: float = _ELBOW_HINT_TOL, required: bool = False) -> PositionTarget:
+    """Where the elbow should point; a soft hint unless *required*."""
     point = f.shoulder(side) + direction.normalize() * (f.upper_len(side) * reach)
     return PositionTarget(f"{side}_elbow", f.elbow(side), point,
-                          weight=weight, tolerance_cm=tolerance)
+                          weight=weight, tolerance_cm=tolerance, required=required)
 
 
 def _free(f: _Frame, sides: Sequence[str], allow_spine: bool) -> list[str]:
@@ -175,15 +180,15 @@ def _fold_arms(f: _Frame, allow_spine: bool, **_: Any) -> GoalPlan:
         targets.append(_palm_dir(f, side, -skin_dir))
         # Full weight: the palms are placed on this predicted upper-arm line.
         targets.append(_elbow_hint(f, side, _folded_upper_arm_dir(f, side), reach=1.0,
-                                   weight=1.0, tolerance=5.0))
+                                   weight=1.0, tolerance=5.0, required=True))
         fingers.update(_fingers(f.m, side, "grip"))
     return GoalPlan("fold_arms", targets, _free(f, SIDES, allow_spine), fingers)
 
 
 def _face_forward(f: _Frame) -> DirectionTarget:
-    """Soft hint: keep the face pointing forward (no tipping back or sideways)."""
-    return DirectionTarget("head_facing", f.m.head, Vec3(0.0, 0.0, 1.0), f.fwd,
-                           weight=0.25, tolerance_deg=30.0)
+    """Soft hint: keep the face pointing where it points now (no tipping back or sideways)."""
+    return DirectionTarget("head_facing", f.m.head, Vec3(0.0, 0.0, 1.0), f.head_facing(),
+                           weight=0.25, tolerance_deg=30.0, required=False)
 
 
 def _cover_face(f: _Frame, allow_spine: bool, **_: Any) -> GoalPlan:
@@ -194,7 +199,7 @@ def _cover_face(f: _Frame, allow_spine: bool, **_: Any) -> GoalPlan:
     for side in SIDES:
         on_face = Effector(f.m.head, Vec3(x * f.sign(side), y, z))
         targets.append(ContactTarget(f"{side}_hand", f.palm(side), on_face))
-        targets.append(_palm_dir(f, side, -f.fwd))
+        targets.append(_palm_dir(f, side, -f.head_facing()))
         targets.append(_elbow_hint(f, side, f.local(0.2, -1.0, 0.8, side)))
         fingers.update(_fingers(f.m, side, "flat"))
     targets.append(_face_forward(f))
@@ -278,10 +283,9 @@ def _chin_in_hands(f: _Frame, allow_spine: bool, surface: SurfaceBox | None = No
         targets.append(ContactTarget(f"{side}_hand", f.palm(side), Effector(f.m.head, under),
                                      tolerance_cm=_CHIN_CONTACT_TOL))
         targets.append(_palm_dir(f, side, f.up - f.out(side) * 0.5))
-    # A soft hint to keep the face forward, so the neck doesn't tip the head
-    # back to meet the hands (the head still flexes chin-down into them).
-    targets.append(DirectionTarget("head_facing", f.m.head, Vec3(0.0, 0.0, 1.0), f.fwd,
-                                   weight=0.25, tolerance_deg=30.0))
+    # A soft hint to keep the face where it points, so the neck doesn't tip the
+    # head back to meet the hands (the head still flexes chin-down into them).
+    targets.append(_face_forward(f))
     fingers = {**_fingers(f.m, "left", "cupped"), **_fingers(f.m, "right", "cupped")}
     return GoalPlan("chin_in_hands", targets, _free(f, SIDES, allow_spine), fingers)
 
@@ -295,7 +299,7 @@ def _hand_on_surface(f: _Frame, allow_spine: bool, side: str | None = None,
     point = Vec3(p.x, box.top_y + 1.0, p.z)
     targets: list[Target] = [
         PositionTarget(f"{side}_hand", f.palm(side), point),
-        _palm_dir(f, side, -f.up, weight=1.0),
+        _palm_dir(f, side, Vec3(0.0, -1.0, 0.0), weight=1.0),   # the tabletop is level
     ]
     return GoalPlan("hand_on_surface", targets, _free(f, [side], allow_spine),
                     _fingers(f.m, side, "flat"), dict(_ARMS_FIRST))
@@ -344,10 +348,11 @@ def _direction(f: _Frame, spec: Any, side: str, what: str) -> Vec3:
             raise ValueError(f"Unknown {what} direction {spec!r}. "
                              f"Valid: {', '.join(_NAMED_DIRS)} or [x, y, z].")
         return f.local(*_NAMED_DIRS[spec], side=side).normalize()
-    v = Vec3.from_list(list(spec))
-    if v.length() < 1e-9:
+    x, y, z = (float(c) for c in spec)
+    if abs(x) + abs(y) + abs(z) < 1e-9:
         raise ValueError(f"{what} direction must not be zero.")
-    return v.normalize()
+    # Figure frame: x = the figure's left, y = up, z = forward.
+    return (f.left * x + f.up * y + f.fwd * z).normalize()
 
 
 def custom_plan(targets: Sequence[Mapping[str, Any]], rig: PoseRig, mapping: RigMapping, *,

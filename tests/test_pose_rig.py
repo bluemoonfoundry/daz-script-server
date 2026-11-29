@@ -90,3 +90,14 @@ def test_read_pose_rig_single_execute():
 def test_pose_rig_round_trips_dict():
     rig = load_rig()
     assert PoseRig.from_dict(rig.to_dict()) == rig
+
+
+def test_fk_scales_with_figure_scale():
+    import dataclasses
+    rig = load_rig()
+    rest = forward_kinematics(rig)
+    small = forward_kinematics(dataclasses.replace(rig, root_scale=0.9))
+    for name, (pos, _rot) in rest.items():
+        want = rig.root_ws_pos + (pos - rig.root_ws_pos) * 0.9
+        assert small[name][0].distance(want) < 1e-6, name
+    assert PoseRig.from_dict(dataclasses.replace(rig, root_scale=0.9).to_dict()).root_scale == 0.9

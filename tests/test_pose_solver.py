@@ -186,3 +186,14 @@ def test_staged_solve_uses_spine_when_needed():
                        SolveOptions(bone_weights=G9_SPINE_WEIGHTS), body_bones=SPINE_NECK)
     assert sol.converged
     assert sol.angles["spine2"][0] > 3.0
+
+
+def test_hints_do_not_block_convergence():
+    # A soft hint (required=False) steers the solve but never makes it "unreached".
+    rig = load_rig()
+    far = forward_kinematics(rig)["l_forearm"][0] + Vec3(0.0, 300.0, 0.0)
+    hint = PositionTarget("hint", Effector("l_forearm"), far, weight=0.05, required=False)
+    sol = solve_pose(rig, [_palm_target(rig), hint], LEFT_ARM)
+    assert sol.converged
+    assert not sol.residuals[1].reached and not sol.residuals[1].required
+    assert sol.residuals[1].to_dict()["hint"] is True

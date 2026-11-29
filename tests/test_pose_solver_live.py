@@ -9,7 +9,7 @@ fixed leg pose, and poses the upper body against an explicit table box.
 # Opt-in gate (tests/live_gate.py): skip this module unless DAZ_LIVE_TESTS=1.
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-from live_gate import clear_scene, require_live  # noqa: E402
+from live_gate import clear_scene, require_live, user_root_nodes  # noqa: E402
 require_live(__name__)
 
 import os  # noqa: E402
@@ -49,20 +49,32 @@ return out;
 })()"""
 
 
+_ROOT = """(function(){ var L = Scene.getSkeletonList();
+for (var i = 0; i < L.length; i++) if (L[i].getLabel() == "Genesis 9") { var n = L[i];
+  n.getScaleControl().setValue(%s); n.getXPosControl().setValue(%s);
+  n.getZPosControl().setValue(%s); n.getYRotControl().setValue(%s); } })()"""
+
 @pytest.fixture(scope="module")
 def figure():
     client = DazClient(timeout=300)   # loading Genesis 9 takes over 30 s
     # Studio reports busy for a while after a clear or load; wait it out.
     with client.waiting_out_busy(max_wait=300):
-        clear_scene(client)
         scene = DazScene(client)
-        path = scene.content_path(G9_PATH)
-        assert path, f"{G9_PATH} is not in any content directory"
-        scene.load(path)
+        if user_root_nodes(client) == ["Genesis 9"]:
+            # A scene with only a Genesis 9 (e.g. left by the last run): reuse it
+            # rather than paying for another load (~40 s).
+            client.execute(_ROOT % (1, 0, 0, 0))
+        else:
+            clear_scene(client)
+            path = scene.content_path(G9_PATH)
+            assert path, f"{G9_PATH} is not in any content directory"
+            scene.load(path)
         skel = scene.find_skeleton_by_label("Genesis 9")
-        skel.set_bone_rotations({"l_thigh": (-90, 0, 0), "r_thigh": (-90, 0, 0),
+        skel.set_bone_rotations({**{b: (0, 0, 0) for b in UPPER + FIXED},
+                                 "l_thigh": (-90, 0, 0), "r_thigh": (-90, 0, 0),
                                  "l_shin": (90, 0, 0), "r_shin": (90, 0, 0)})
         hip = skel.find_bone("hip")
+        hip.find_property("YTranslate").value = 0
         thigh_y = skel.find_bone("l_thigh").position["y"]
         hip.find_property("YTranslate").value = SEAT_HEIGHT - thigh_y
         # Seated: knees forward of the hips at seat height, feet below the knees.
@@ -115,6 +127,7 @@ def _assert_within_limits(after):
 
 def _assert_good(res):
     assert res.reached, [r.to_dict() for r in res.readback]
+    assert not res.warnings, res.warnings      # e.g. hand dials not found
     assert res.timings_ms["total"] < 1000, res.timings_ms
 
 
@@ -180,3 +193,19 @@ def test_live_single_undo_restores(figure):
     after = _state(client)
     for b in UPPER:
         assert before[b]["rot"] == pytest.approx(after[b]["rot"], abs=1e-3), b
+
+
+
+
+def test_live_moved_turned_scaled_figure(figure):
+    # Review focus 2 live: the figure moved, turned 90 deg and at 90% scale.
+    client, _scene, _skel = figure
+    client.execute(_ROOT % (0.9, 40, -25, 90))
+    try:
+        for goal, kw in (("fold_arms", {}), ("cover_face", {}),
+                         ("hand_behind_neck", {"side": "left"})):
+            res, before, after = _pose(figure, f"turned:{goal}", goal=goal, **kw)
+            _assert_good(res)
+            _assert_fixed_unchanged(before, after)
+    finally:
+        client.execute(_ROOT % (1, 0, 0, 0))

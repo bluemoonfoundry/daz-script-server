@@ -142,3 +142,42 @@ def test_arm_goals_stiffen_the_spine():
         plan = _plan(goal, **kw)
         for b in ("spine1", "spine2", "spine3"):
             assert plan.stiffness[b] > G9_SPINE_WEIGHTS[b], (goal, b)
+
+
+def _with_euler(rig, **eulers):
+    import dataclasses
+    bones = dict(rig.bones)
+    for name, e in eulers.items():
+        bones[name] = dataclasses.replace(bones[name], euler=e)
+    return dataclasses.replace(rig, bones=bones)
+
+
+def test_hand_on_surface_palm_faces_world_down_with_tilted_hip():
+    # The tabletop is level in the world, whatever the hips do.
+    rig = _with_euler(load_rig(), hip=(20.0, 0.0, 0.0))
+    plan = goal_plan("hand_on_surface", rig, G9_UPPER_BODY, side="left", surface=TABLE)
+    palm = next(t for t in plan.targets if isinstance(t, DirectionTarget) and t.name == "left_palm")
+    assert palm.world_direction.distance(Vec3(0.0, -1.0, 0.0)) < 1e-9
+
+
+def test_head_hints_follow_the_current_head():
+    # A head the user already turned keeps its facing: hints start from it.
+    from dazpy._pose_solver import G9_SPINE_WEIGHTS, SolveOptions, solve_staged
+    rig = _with_euler(load_rig(), neck1=(0.0, 20.0, 0.0), neck2=(0.0, 20.0, 0.0),
+                      head=(0.0, 20.0, 0.0))
+    plan = goal_plan("cover_face", rig, G9_UPPER_BODY)
+    sol = solve_staged(rig, plan.targets, plan.free_bones,
+                       SolveOptions(bone_weights={**G9_SPINE_WEIGHTS, **plan.stiffness}),
+                       body_bones=SPINE)
+    for b in ("neck1", "neck2", "head"):
+        assert sol.angles[b] == rig.bones[b].euler, (b, sol.angles[b])
+
+
+def test_custom_array_directions_are_in_the_figure_frame():
+    import dataclasses
+    from pose_fixtures import rotated_root_rig, ROOT_TURN
+    rig = rotated_root_rig(load_rig())
+    entry = {"effector": "left_hand", "at": [0, 0, 0], "palm": [0, 0, 1]}
+    plan = custom_plan([entry], rig, G9_UPPER_BODY, resolve=lambda e: Vec3(0, 0, 0))
+    d = next(t for t in plan.targets if isinstance(t, DirectionTarget))
+    assert d.world_direction.distance(ROOT_TURN.rotate(Vec3(0, 0, 1))) < 1e-9

@@ -41,6 +41,7 @@ class PositionTarget:
     point: Vec3
     weight: float = 1.0
     tolerance_cm: float = 1.5
+    required: bool = True      # False: a soft hint, never counted as unreached
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class DirectionTarget:
     world_direction: Vec3
     weight: float = 0.5
     tolerance_deg: float = 15.0
+    required: bool = True
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,7 @@ class ContactTarget:
     anchor: Effector
     weight: float = 1.0
     tolerance_cm: float = 1.5
+    required: bool = True      # False: a soft hint, never counted as unreached
 
 
 Target = Union[PositionTarget, DirectionTarget, ContactTarget]
@@ -96,11 +99,20 @@ class TargetResidual:
     error: float
     tolerance: float
     reached: bool
+    required: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         unit = "cm" if self.kind == "position" else "deg"
-        return {"name": self.name, "kind": self.kind, f"error_{unit}": round(self.error, 2),
-                f"tolerance_{unit}": self.tolerance, "reached": self.reached}
+        out = {"name": self.name, "kind": self.kind, f"error_{unit}": round(self.error, 2),
+               f"tolerance_{unit}": self.tolerance, "reached": self.reached}
+        if not self.required:
+            out["hint"] = True
+        return out
+
+
+def all_reached(residuals: Sequence[TargetResidual]) -> bool:
+    """Every required target within tolerance (soft hints don't count)."""
+    return all(r.reached for r in residuals if r.required)
 
 
 @dataclass(frozen=True)
@@ -139,12 +151,12 @@ def _residuals_from_fk(fk, targets: Sequence[Target]) -> list[TargetResidual]:
             err = world_point(fk, t.effector.bone, t.effector.local_offset).distance(
                 _goal_point(fk, t))
             out.append(TargetResidual(t.name, "position", err, t.tolerance_cm,
-                                      err <= t.tolerance_cm))
+                                      err <= t.tolerance_cm, t.required))
         else:
             got = fk[t.bone][1].rotate(t.local_axis)
             err = _angle_deg(got, t.world_direction)
             out.append(TargetResidual(t.name, "direction", err, t.tolerance_deg,
-                                      err <= t.tolerance_deg))
+                                      err <= t.tolerance_deg, t.required))
     return out
 
 
@@ -291,7 +303,7 @@ def solve_pose(rig: PoseRig, targets: Sequence[Target], free_bones: Sequence[str
     iterations = 0
 
     while iterations < options.max_iterations:
-        if all(r.reached for r in _residuals_from_fk(fk, targets)):
+        if all_reached(_residuals_from_fk(fk, targets)):
             break
         if len(history) >= 4 and history[-4] - history[-1] < _STALL_CM:
             break
@@ -327,7 +339,7 @@ def solve_pose(rig: PoseRig, targets: Sequence[Target], free_bones: Sequence[str
         angles=result,
         residuals=residuals,
         iterations=iterations,
-        converged=all(r.reached for r in residuals),
+        converged=all_reached(residuals),
         solve_ms=(time.perf_counter() - t0) * 1000.0,
     )
 
@@ -372,7 +384,7 @@ def _dls_step(jac, err, q, q0, limits, stiff, lam, rest2) -> list[float]:
 
 
 def _score(sol: PoseSolution) -> tuple[bool, float]:
-    return (sol.converged, -sum(r.error / r.tolerance for r in sol.residuals))
+    return (sol.converged, -sum(r.error / r.tolerance for r in sol.residuals if r.required))
 
 
 def solve_staged(rig: PoseRig, targets: Sequence[Target], free_bones: Sequence[str],

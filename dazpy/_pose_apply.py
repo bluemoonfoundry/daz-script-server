@@ -18,7 +18,7 @@ from ._pose_goals import GoalPlan, SurfaceBox, custom_plan, goal_plan
 from ._pose_rig import AXES, G9_UPPER_BODY, PoseRig, RigMapping, forward_kinematics, read_pose_rig
 from ._pose_solver import (
     G9_SPINE_WEIGHTS, ContactTarget, PositionTarget, SolveOptions, Target, TargetResidual,
-    _residuals_from_fk, solve_staged,
+    _residuals_from_fk, all_reached, solve_staged,
 )
 from ._scene import DazScene
 from ._script_builder import ScriptBuilder
@@ -52,7 +52,7 @@ class PoseResult:
             "figure": self.figure,
             "goal": self.goal,
             "reached": self.reached,
-            "unreachable": [r.name for r in self.readback if not r.reached],
+            "unreachable": [r.name for r in self.readback if r.required and not r.reached],
             "residuals": [r.to_dict() for r in self.residuals],
             "readback": [r.to_dict() for r in self.readback],
             "changed_bones": list(self.changed_bones),
@@ -240,7 +240,7 @@ def pose_upper_body(
     return PoseResult(
         figure=rig.figure_label,
         goal=goal,
-        reached=all(r.reached for r in readback),
+        reached=all_reached(readback),
         residuals=sol.residuals,
         readback=readback,
         changed_bones=changed,

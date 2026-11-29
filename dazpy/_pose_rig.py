@@ -59,6 +59,7 @@ class PoseRig:
     root_origin: Vec3
     bones: dict[str, RigBone]
     dial_names: frozenset[str]
+    root_scale: float = 1.0     # the figure's world scale (General Scale up the chain)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,6 +82,7 @@ class PoseRig:
                 for b in self.bones.values()
             ],
             "dial_names": sorted(self.dial_names),
+            "root_scale": self.root_scale,
         }
 
     @classmethod
@@ -105,6 +107,7 @@ class PoseRig:
             root_origin=Vec3.from_list(d["root_origin"]),
             bones=bones,
             dial_names=frozenset(d.get("dial_names", ())),
+            root_scale=float(d.get("root_scale", 1.0)),
         )
 
 
@@ -187,8 +190,12 @@ function _readRig(sk, names, dials, withWs) {
   var out = {figure_label: sk.getLabel(), bones: [], missing: [], dial_names: []};
   var first = sk.findBone(names[0]);
   var root = first ? first.getNodeParent() : sk;
+  var scale = 1.0;
+  for (var n = root; n; n = n.getNodeParent()) {
+    if (n.getScaleControl) scale *= n.getScaleControl().getValue();
+  }
   out.root = {name: root.getName(), ws_pos: _v3(root.getWSPos()), ws_rot: _q(root.getWSRot()),
-              origin: _v3(root.getOrigin())};
+              origin: _v3(root.getOrigin()), scale: scale};
   for (var i = 0; i < names.length; i++) {
     var b = sk.findBone(names[i]);
     if (!b) { out.missing.push(names[i]); continue; }
@@ -251,6 +258,7 @@ def rig_from_raw(raw: Mapping[str, Any]) -> PoseRig:
         root_origin=Vec3.from_list(root["origin"]),
         bones=bones,
         dial_names=frozenset(raw.get("dial_names", ())),
+        root_scale=float(root.get("scale", 1.0)),
     )
 
 
@@ -282,7 +290,7 @@ def forward_kinematics(
         x, y, z = angles[b.name] if angles is not None and b.name in angles else b.euler
         local = Quat.from_dz_euler(x, y, z, rotation_order=b.rotation_order,
                                    orientation=b.orientation)
-        pos = ppos + prot.rotate(b.origin - porigin + b.translation)
+        pos = ppos + prot.rotate((b.origin - porigin + b.translation) * rig.root_scale)
         out[b.name] = (pos, prot.multiply(local))
     return out
 
