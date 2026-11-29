@@ -32,6 +32,18 @@ figure = scene.find_skeleton_by_label("Genesis 9")
 figure.find_bone("neck1").set_local_rotation(0, 15, 0)
 ```
 
+## Posing the upper body
+
+`pose_upper_body` places a Genesis 9 figure's hands, elbows and head (spine,
+neck and finger dials included) with one read and one write, solving in
+Python. Hips, legs and the figure stay put; check `reached`:
+
+```python
+bob = scene.find_skeleton_by_label("Bob")
+res = bob.pose_upper_body(goal="chin_in_hands", surface="Table")
+print(res.reached, [r.to_dict() for r in res.readback])
+```
+
 ## Scene recipes
 
 `dazpy.recipe` validates, plans, applies and observes declarative scene

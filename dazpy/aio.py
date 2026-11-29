@@ -39,6 +39,7 @@ from .exceptions import (
     ServerVersionWarning,
     StudioBusyError,
     TimeoutError as TimeoutError,  # re-export; not in __all__
+    UnsupportedRigError,
 )
 
 # Exceptions are re-exported so async code needs one import; see dazpy/__init__.py
@@ -64,4 +65,5 @@ __all__ = ["AsyncDazClient", "render", "render_variants",
            "ServerResponseError",
            "ServerVersionWarning",
            "StudioBusyError",
+           "UnsupportedRigError",
            ]

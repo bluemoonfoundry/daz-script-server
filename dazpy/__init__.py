@@ -13,7 +13,7 @@ Typical usage::
     figure.find_bone("r_forearm").set_local_rotation(0, 0, 45)
 """
 
-__version__ = "2.18.0"
+__version__ = "2.19.0"
 
 from ._client import DazClient
 from ._scene import (
@@ -164,7 +164,10 @@ from .exceptions import (
     ServerVersionWarning,
     StudioBusyError,
     TimeoutError as TimeoutError,  # re-export; not in __all__
+    UnsupportedRigError,
 )
+from ._pose_apply import PoseResult
+from ._pose_goals import GOALS as POSE_GOALS
 from ._scene_check import CheckFinding, CheckReport
 from ._version import MIN_SERVER_VERSION, VersionCheck
 from ._recipe_model import SceneRecipe
@@ -340,6 +343,9 @@ __all__ = [
     "DazError",
     "MaterialError",
     "NodeNotFoundError",
+    "UnsupportedRigError",
+    "PoseResult",
+    "POSE_GOALS",
     "PropertyNotFoundError",
     "RecipeNotAppliedError",
     "RecipeValidationError",

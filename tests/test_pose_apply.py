@@ -186,3 +186,13 @@ def test_timings_present():
     assert all(v >= 0 for v in res.timings_ms.values())
     d = res.to_dict()
     assert d["goal"] == "cover_face" and "readback" in d
+
+
+def test_public_exports():
+    import dazpy
+    from dazpy import POSE_GOALS, PoseResult as Exported  # noqa: F401
+    from dazpy.exceptions import UnsupportedRigError as Exc  # noqa: F401
+    assert POSE_GOALS == ("fold_arms", "cover_face", "hand_behind_neck",
+                          "chin_in_hands", "hand_on_surface")
+    assert dazpy.UnsupportedRigError is UnsupportedRigError
+    assert dazpy.__version__ == "2.19.0"

@@ -1,6 +1,6 @@
 # DazScript Server
 
-**Version 2.18.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
+**Version 2.19.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
 
 [![Docs](https://img.shields.io/badge/docs-dazpy%20SDK-blue)](https://bluemoonfoundry.github.io/daz-script-server/)
 [![HTTP API](https://img.shields.io/badge/docs-HTTP%20API%20reference-blue)](https://bluemoonfoundry.github.io/daz-script-server/api-reference/)
@@ -82,6 +82,7 @@ Categories: fundamentals, character, animation, rendering, geometry, export, ml_
 ### Getting Started
 - [Quick Start](#-quick-start)
 - [Why This Exists](#why-this-exists)
+- [What's New in v2.19.0](#whats-new-in-v2190)
 - [What's New in v2.18.0](#whats-new-in-v2180)
 - [Earlier Releases](#earlier-releases)
 - [Requirements](#requirements)
@@ -157,6 +158,44 @@ DAZ Studio is powerful for 3D content creation, but automation is limited to man
 - Automated scene generation and testing
 - Custom web-based controllers
 - CI/CD pipelines for 3D content validation
+
+---
+
+## What's New in v2.19.0
+
+### 🙆 Pose a Genesis 9 upper body in one call
+
+**`DazSkeleton.pose_upper_body`** puts hands, elbows and the head where you
+ask, bending the spine and neck as needed while the hips, legs and figure
+stay put. Name a goal, or give free-form targets:
+
+```python
+from dazpy import DazScene
+
+bob = DazScene().find_skeleton_by_label("Bob")
+res = bob.pose_upper_body(goal="fold_arms")
+res = bob.pose_upper_body(goal="chin_in_hands", surface="Table")
+res = bob.pose_upper_body(targets=[
+    {"effector": "left_hand", "at": {"surface": "Table"}, "palm": "down", "fingers": "flat"},
+])
+print(res.reached, res.timings_ms)
+```
+
+Goals: `fold_arms`, `cover_face`, `hand_behind_neck`, `chin_in_hands`,
+`hand_on_surface`. The solve runs in Python on an exact model of the
+figure's joints (it matches Studio's own world transforms to 0.01 cm), so
+Studio sees one read and one write, in one undo step. That matters on
+Genesis 9, where each bone rotation change costs about 10.5 ms in Studio:
+solvers that searched inside Studio took 20 s or more per pose. Unreachable
+targets still get the best attempt within joint limits, with the gap
+reported. Genesis 9 only for now.
+
+Also in this release: requests behind a script that has held Studio's main
+thread for 10 s fail at once with 503 `STUDIO_BUSY`, and `/status` and
+`/health` report `script_running_ms`.
+
+Plugin and dazpy 2.19.0. Full list:
+[`CHANGELOG.md`](CHANGELOG.md#2190---2026-11-29).
 
 ---
 

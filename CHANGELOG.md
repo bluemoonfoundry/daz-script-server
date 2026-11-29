@@ -4,6 +4,27 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+## [2.19.0] - 2026-11-29
+
+Plugin and dazpy 2.19.0.
+
+### Added
+
+- dazpy: `DazSkeleton.pose_upper_body(goal=... | targets=..., side=, surface=,
+  allow_spine=)` poses a Genesis 9 figure's spine, neck, head, shoulders, arms,
+  hands and finger dials to hand, elbow and head targets. Goals:
+  `fold_arms`, `cover_face`, `hand_behind_neck`, `chin_in_hands`,
+  `hand_on_surface` (`dazpy.POSE_GOALS`). It reads the chain once, solves in
+  Python (damped least squares with joint limits on forward kinematics that
+  matches Studio's world transforms exactly), then writes every changed
+  channel and hand dial in one script inside one undo step and reads the
+  effectors back. Each Genesis 9 bone rotation change costs ~10.5 ms in
+  Studio (corrective morphs re-evaluate), so solvers that search inside
+  Studio took 20–35 s per pose. Hips, legs and the figure never move;
+  unreachable targets get the best attempt with the gap reported
+  (`PoseResult.reached`, `readback`). Genesis 9 only: other rigs raise
+  `UnsupportedRigError` before anything changes. (daz-mcp-server-8hq)
+
 ### Changed
 
 - A script that has run for 10 s or more on DAZ Studio's main thread now makes
