@@ -1368,10 +1368,11 @@ class DazScene:
 
         For clean scenes the plugin performs a simple file copy (zero DAZ state
         change).  For scenes with unsaved changes it serialises via
-        ``Scene.saveScene()`` and immediately restores the original filename; as
-        a side effect unsaved changes are also written to the original file
-        (unavoidable without the ``doSave(saveOnly=true)`` API, which is
-        compiled out of current DAZ Studio 4.x builds).
+        ``Scene.saveScene()`` and then saves to the original filename again to
+        restore it (the ``doSave(saveOnly=true)`` API is compiled out of
+        current DAZ Studio 4.x builds). The plugin copies the original file
+        aside first and puts it back afterwards, so the file on disk keeps its
+        contents and the unsaved changes stay unsaved.
 
         Args:
             path: Absolute destination path on the server host (e.g.
@@ -1381,7 +1382,8 @@ class DazScene:
             ``{"ok": True, "path": str, "source": str, "method": str}`` where
             *method* is ``"copy"`` (file copy, no serialisation) or
             ``"serialize"`` / ``"serialize+restore"`` (required when the scene
-            has unsaved changes).
+            has unsaved changes). With ``"serialize+restore"`` the result also
+            has ``"original_preserved": True``.
 
         Raises:
             :class:`~dazpy.exceptions.DazError`: on server-side failure (non-2xx response).

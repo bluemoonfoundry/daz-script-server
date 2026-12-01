@@ -812,6 +812,54 @@ private:
 	BusyScope& operator=(const BusyScope&);
 };
 
+// Copies of a scene file and its thumbnails, taken before saveScene() writes
+// over them, so save-copy can put the files back as they were.
+struct SceneFileBackup {
+	QList<QPair<QString, QString> > files;   // original path, temp copy
+	bool keepCopies;
+
+	SceneFileBackup() : keepCopies(false) {}
+	~SceneFileBackup() {
+		if (keepCopies) return;
+		for (int i = 0; i < files.size(); ++i)
+			QFile::remove(files[i].second);
+	}
+
+	bool take(const QString& scenePath) {
+		const QFileInfo info(scenePath);
+		QStringList paths;
+		paths << scenePath
+		      << scenePath + ".png"
+		      << info.dir().filePath(info.completeBaseName() + ".tip.png");
+		const QString stem = QDir(QDir::tempPath()).filePath(
+			"dss-savecopy-" + QtCompat::uuidWithoutBraces());
+		for (int i = 0; i < paths.size(); ++i) {
+			if (!QFile::exists(paths[i])) continue;
+			const QString copy = stem + "-" + QString::number(i);
+			if (!QFile::copy(paths[i], copy)) return false;
+			files << qMakePair(paths[i], copy);
+		}
+		return true;
+	}
+
+	// On failure the temp copies are left on disk; firstCopy() names the scene's.
+	bool restore() {
+		bool ok = true;
+		for (int i = 0; i < files.size(); ++i) {
+			QFile::remove(files[i].first);
+			if (!QFile::copy(files[i].second, files[i].first)) ok = false;
+		}
+		keepCopies = !ok;
+		return ok;
+	}
+
+	QString firstCopy() const { return files.isEmpty() ? QString() : files[0].second; }
+
+private:
+	SceneFileBackup(const SceneFileBackup&);
+	SceneFileBackup& operator=(const SceneFileBackup&);
+};
+
 HttpResult DzScriptServerPane::handleSaveCopy(const QByteArray& jsonBody)
 {
 	// ── Parse ─────────────────────────────────────────────────────────────────
@@ -869,6 +917,19 @@ HttpResult DzScriptServerPane::handleSaveCopy(const QByteArray& jsonBody)
 	// immediately with a second saveScene() call.  A double-write is the only
 	// available option when the scene has unsaved changes: doSave(saveOnly=true)
 	// is compiled out in all current DAZ Studio 4.x DSON_IO builds.
+	//
+	// That second call would save the unsaved changes over the scene's own
+	// file, so the file is copied aside first and put back afterwards. Taken
+	// before the first save so a failure here leaves the scene untouched.
+	SceneFileBackup origBackup;
+	const bool keepOriginal = !origFilename.isEmpty() && QFile::exists(origFilename)
+		&& QFileInfo(origFilename) != QFileInfo(destPath);
+	if (keepOriginal && !origBackup.take(origFilename)) {
+		return HttpResult(500, stdToQBA(
+			ErrorResponse::build(ErrorCode::INTERNAL_ERROR,
+				"could not back up the scene's own file before saving; nothing was written")));
+	}
+
 	DzError err = dzScene->saveScene(destPath);
 	if (err != DZ_NO_ERROR) {
 		return HttpResult(500, stdToQBA(
@@ -877,16 +938,27 @@ HttpResult DzScriptServerPane::handleSaveCopy(const QByteArray& jsonBody)
 	}
 
 	std::string method = "serialize";
+	bool originalRestored = false;
 
 	// Restore internal filename if saveScene changed it
 	if (dzScene->getFilename() != origFilename) {
 		method = "serialize+restore";
 		if (!origFilename.isEmpty()) {
-			// Note: this writes the original file again as a side effect.
-			// When the scene has unsaved changes this also saves them to the
-			// original file — there is no way to avoid this without the
-			// (unavailable) doSave(saveOnly=true) API.
+			// This writes the unsaved changes to the original file; the
+			// backup taken above undoes that below.
 			dzScene->saveScene(origFilename);
+			if (keepOriginal) {
+				if (!origBackup.restore()) {
+					if (wasDirty)
+						dzScene->markChanged();
+					return HttpResult(500, stdToQBA(
+						ErrorResponse::build(ErrorCode::INTERNAL_ERROR,
+							"the copy was written, but the scene's own file now holds the unsaved "
+							"changes and could not be put back; its previous contents are in "
+							+ origBackup.firstCopy().toStdString())));
+				}
+				originalRestored = true;
+			}
 		}
 	}
 
@@ -900,6 +972,8 @@ HttpResult DzScriptServerPane::handleSaveCopy(const QByteArray& jsonBody)
 	jb.addMember("path",   destPath);
 	jb.addMember("source", origFilename);
 	jb.addMember("method", QString::fromStdString(method));
+	if (originalRestored)
+		jb.addMember("original_preserved", true);
 	jb.finishObject();
 	return HttpResult(200, jb.toString().toUtf8());
 }
