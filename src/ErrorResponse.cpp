@@ -32,6 +32,7 @@ const char* ErrorResponse::codeString(ErrorCode code)
     case ErrorCode::REQUEST_ALREADY_FINISHED:  return "REQUEST_ALREADY_FINISHED";
     case ErrorCode::SERVER_UNAVAILABLE:        return "SERVER_UNAVAILABLE";
     case ErrorCode::STUDIO_BUSY:               return "STUDIO_BUSY";
+    case ErrorCode::MODAL_BLOCKED:             return "MODAL_BLOCKED";
     case ErrorCode::INTERNAL_ERROR:            return "INTERNAL_ERROR";
     case ErrorCode::SCRIPT_ERROR:              return "SCRIPT_ERROR";
     case ErrorCode::JOB_CANCELLED:             return "JOB_CANCELLED";
@@ -99,6 +100,8 @@ const char* ErrorResponse::defaultMessage(ErrorCode code)
         return "Service temporarily unavailable";
     case ErrorCode::STUDIO_BUSY:
         return "DAZ Studio's main thread is busy; please retry shortly";
+    case ErrorCode::MODAL_BLOCKED:
+        return "DAZ Studio is blocked on a modal dialog waiting for user input";
     case ErrorCode::INTERNAL_ERROR:
         return "An internal server error occurred";
     case ErrorCode::SCRIPT_ERROR:
@@ -133,6 +136,8 @@ int ErrorResponse::httpStatus(ErrorCode code)
     case ErrorCode::IDEMPOTENCY_KEY_REUSED:
     case ErrorCode::THUMBNAIL_UNSUPPORTED:
         return 422;
+    case ErrorCode::MODAL_BLOCKED:
+        return 423;
     case ErrorCode::BODY_TOO_LARGE:
         return 413;
     case ErrorCode::RATE_LIMIT_EXCEEDED:

@@ -50,6 +50,9 @@ enum class ErrorCode {
     NOT_A_RENDER_REQUEST,
     REQUEST_ALREADY_FINISHED,
 
+    // 423 Locked
+    MODAL_BLOCKED,
+
     // 503 Service Unavailable
     SERVER_UNAVAILABLE,
     STUDIO_BUSY,
