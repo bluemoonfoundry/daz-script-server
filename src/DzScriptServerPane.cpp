@@ -154,6 +154,8 @@ DzScriptServerPane::DzScriptServerPane()
 	, m_pCleanupTimer(nullptr)
 	, m_pProgressPollTimer(nullptr)
 	, m_progressBusy(ProgressIdle)
+	, m_lastGuiTickMs(0)
+	, m_modalBlocked(false)
 	, m_pEventBroker(nullptr)
 	, m_pRenderProgress(nullptr)
 	, m_pEventClientsLabel(nullptr)
@@ -552,6 +554,13 @@ void DzScriptServerPane::stopServer()
 	m_pCleanupTimer->stop();
 	m_pProgressPollTimer->stop();
 	m_progressBusy.store(ProgressIdle);
+	m_lastGuiTickMs.store(0);
+	m_pActiveModal = nullptr;
+	{
+		QMutexLocker lock(&m_modalMutex);
+		m_modalSnapshot = ModalSnapshot();
+	}
+	m_modalBlocked.store(false);
 
 	teardownServer();
 
@@ -659,9 +668,148 @@ QString DzScriptServerPane::buildResponseJson(bool success,
 
 // ─── Metrics and Monitoring ───────────────────────────────────────────────────
 
+static long long steadyNowMs()
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static bool isProgressDialogWidget(const QWidget* w)
+{
+	if (!w) return false;
+	if (w->inherits("QProgressDialog")) return true;
+	const QMetaObject* mo = w->metaObject();
+	if (!mo || !mo->className()) return false;
+	return QByteArray(mo->className()).contains("Progress");
+}
+
+static std::string truncateUtf8Safe(const std::string& text, size_t maxBytes)
+{
+	if (text.size() <= maxBytes) return text;
+	size_t end = maxBytes;
+	while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+		--end;
+	return text.substr(0, end) + "...";
+}
+
+static void appendUniqueText(QStringList& out, const QString& raw)
+{
+	const QString trimmed = raw.trimmed();
+	if (!trimmed.isEmpty() && !out.contains(trimmed))
+		out << trimmed;
+}
+
+static DzScriptServerPane::ModalSnapshot extractModalSnapshot(QWidget* modal, long long nowMs)
+{
+	DzScriptServerPane::ModalSnapshot snap;
+	snap.active = true;
+	snap.openedAtMs = nowMs;
+
+	const QMetaObject* mo = modal->metaObject();
+	snap.className = (mo && mo->className()) ? mo->className() : "";
+	snap.title = JsonStd::qstrToStd(modal->windowTitle().trimmed());
+
+	QStringList parts;
+	if (const QMessageBox* mb = qobject_cast<const QMessageBox*>(modal)) {
+		appendUniqueText(parts, mb->text());
+		appendUniqueText(parts, mb->informativeText());
+	}
+
+	const QList<QLabel*> labels = modal->findChildren<QLabel*>();
+	for (int i = 0; i < labels.size(); ++i) {
+		if (labels[i] && labels[i]->isVisibleTo(modal))
+			appendUniqueText(parts, labels[i]->text());
+	}
+	const QList<QTextEdit*> textEdits = modal->findChildren<QTextEdit*>();
+	for (int i = 0; i < textEdits.size(); ++i) {
+		if (textEdits[i] && textEdits[i]->isVisibleTo(modal))
+			appendUniqueText(parts, textEdits[i]->toPlainText());
+	}
+	const QList<QPlainTextEdit*> plainEdits = modal->findChildren<QPlainTextEdit*>();
+	for (int i = 0; i < plainEdits.size(); ++i) {
+		if (plainEdits[i] && plainEdits[i]->isVisibleTo(modal))
+			appendUniqueText(parts, plainEdits[i]->toPlainText());
+	}
+
+	snap.message = truncateUtf8Safe(
+		JsonStd::qstrToStd(parts.join("\n")),
+		static_cast<size_t>(ServerConfig::MODAL_MESSAGE_MAX_LEN));
+
+	QStringList btnLabels;
+	const QList<QAbstractButton*> buttons = modal->findChildren<QAbstractButton*>();
+	for (int i = 0; i < buttons.size(); ++i) {
+		if (buttons[i] && buttons[i]->isVisibleTo(modal)) {
+			QString txt = buttons[i]->text().trimmed();
+			txt.replace("&", "");
+			if (!txt.isEmpty() && !btnLabels.contains(txt)) {
+				btnLabels << txt;
+				snap.buttons.push_back(JsonStd::qstrToStd(txt));
+			}
+		}
+	}
+	return snap;
+}
+
+long long DzScriptServerPane::mainThreadStallMs() const
+{
+	if (!m_bRunning) return 0;
+	const long long last = m_lastGuiTickMs.load();
+	if (last <= 0) return 0;
+	const long long diff = steadyNowMs() - last;
+	return diff > 0 ? diff : 0;
+}
+
+DzScriptServerPane::ModalSnapshot DzScriptServerPane::modalSnapshot() const
+{
+	QMutexLocker lock(&m_modalMutex);
+	return m_modalSnapshot;
+}
+
+std::string DzScriptServerPane::modalBlockedErrorJson() const
+{
+	const ModalSnapshot snap = modalSnapshot();
+	std::string detail = ErrorResponse::defaultMessage(ErrorCode::MODAL_BLOCKED);
+	if (!snap.title.empty())
+		detail += ": " + snap.title;
+
+	std::string s = "{\"success\":false,";
+	s += ErrorResponse::fields(ErrorCode::MODAL_BLOCKED, detail);
+	s += ",\"modal\":{\"active\":";
+	s += snap.active ? "true" : "false";
+	s += ",\"class_name\":\"";
+	s += JsonStd::escape(snap.className);
+	s += "\",\"title\":\"";
+	s += JsonStd::escape(snap.title);
+	s += "\",\"message\":\"";
+	s += JsonStd::escape(snap.message);
+	s += "\",\"buttons\":[";
+	for (size_t i = 0; i < snap.buttons.size(); ++i) {
+		if (i > 0) s += ",";
+		s += "\"";
+		s += JsonStd::escape(snap.buttons[i]);
+		s += "\"";
+	}
+	const long long dur = (snap.active && snap.openedAtMs > 0)
+		? (steadyNowMs() - snap.openedAtMs) : 0;
+	s += "],\"duration_ms\":";
+	s += std::to_string(dur > 0 ? dur : 0);
+	s += "}}";
+	return s;
+}
+
 std::string DzScriptServerPane::getHealthJson() const
 {
 	// Build with std::string only — called from httplib worker threads where Qt string ops are unsafe.
+	const long long stallMs = mainThreadStallMs();
+	const ModalSnapshot modalSnap = modalSnapshot();
+	const char* mainThreadState = "ready";
+	if (modalSnap.active) {
+		mainThreadState = "modal_blocked";
+	} else if (isMainThreadBusy()
+	           || (m_bRunning && stallMs > ServerConfig::MAIN_THREAD_STALL_THRESHOLD_MS)) {
+		mainThreadState = "busy";
+	}
+
 	std::string s = "{\"status\":\"ok\",\"version\":\"";
 	s += DZSRV_VERSION_STR;
 	s += "\",\"running\":";
@@ -681,6 +829,22 @@ std::string DzScriptServerPane::getHealthJson() const
 	const long long scriptMs = MainThreadCall::runningScriptMs();
 	s += ",\"script_running_ms\":";
 	s += scriptMs >= 0 ? std::to_string(scriptMs) : std::string("null");
+	s += ",\"main_thread_state\":\"";
+	s += mainThreadState;
+	s += "\",\"main_thread_stall_ms\":";
+	s += std::to_string(stallMs);
+	s += ",\"modal\":";
+	if (modalSnap.active) {
+		const long long dur = modalSnap.openedAtMs > 0
+			? (steadyNowMs() - modalSnap.openedAtMs) : 0;
+		s += "{\"active\":true,\"class_name\":\"";
+		s += JsonStd::escape(modalSnap.className);
+		s += "\",\"duration_ms\":";
+		s += std::to_string(dur > 0 ? dur : 0);
+		s += "}";
+	} else {
+		s += "null";
+	}
 	s += "}";
 	return s;
 }
@@ -757,9 +921,37 @@ bool DzScriptServerPane::isMainThreadBusy() const
 
 void DzScriptServerPane::pollProgressBusy()
 {
-	m_progressBusy.store(DzBackgroundProgress::isActive() ? ProgressBackground
-	                     : DzProgress::isActive()         ? ProgressForeground
-	                                                      : ProgressIdle);
+	const long long nowMs = steadyNowMs();
+	m_lastGuiTickMs.store(nowMs);
+
+	const int progress = DzBackgroundProgress::isActive() ? ProgressBackground
+	                   : DzProgress::isActive()         ? ProgressForeground
+	                                                    : ProgressIdle;
+	m_progressBusy.store(progress);
+
+	QWidget* modal = QApplication::activeModalWidget();
+	if (modal && progress != ProgressIdle && isProgressDialogWidget(modal)) {
+		modal = nullptr;
+	}
+
+	if (modal) {
+		if (m_pActiveModal.data() != modal) {
+			m_pActiveModal = modal;
+			const ModalSnapshot snap = extractModalSnapshot(modal, nowMs);
+			{
+				QMutexLocker lock(&m_modalMutex);
+				m_modalSnapshot = snap;
+			}
+			m_modalBlocked.store(true);
+		}
+	} else if (m_pActiveModal || m_modalBlocked.load()) {
+		m_pActiveModal = nullptr;
+		{
+			QMutexLocker lock(&m_modalMutex);
+			m_modalSnapshot = ModalSnapshot();
+		}
+		m_modalBlocked.store(false);
+	}
 }
 
 std::string DzScriptServerPane::mainThreadBusyMessage() const

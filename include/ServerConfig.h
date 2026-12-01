@@ -68,6 +68,8 @@ constexpr int RATE_LIMIT_CLEANUP_INTERVAL = 100;  // requests between rate-limit
 
 // Server lifecycle timing
 constexpr int PROGRESS_POLL_INTERVAL_MS = 200;      // Main-thread sampling of DzProgress for busy checks
+constexpr long long MAIN_THREAD_STALL_THRESHOLD_MS = 2000;  // Heartbeat gap before /health reports "busy"
+constexpr int MODAL_MESSAGE_MAX_LEN = 2048;         // Max chars captured from a blocking modal's text
 constexpr int SERVER_BIND_WAIT_MS = 100;            // Wait after listen() before checking is_running()
 constexpr int SERVER_THREAD_STOP_TIMEOUT_MS = 5000; // Max wait for the listen thread to join on stop/failed bind (then leaked, never terminated)
 constexpr int HTTP_KEEP_ALIVE_MAX_COUNT = 5;        // Max requests per persistent connection

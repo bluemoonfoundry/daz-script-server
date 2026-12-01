@@ -10,6 +10,7 @@
 // CPPHTTPLIB_NO_COMPRESS is set via target_compile_definitions in CMakeLists.txt.
 #include "httplib.h"
 #include <ctime>
+#include <chrono>
 #include <vector>
 
 #include "DzScriptServerPane.h"
@@ -65,6 +66,8 @@
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qmessagebox.h>
 #include <QtWidgets/qscrollarea.h>
+#include <QtWidgets/qabstractbutton.h>
+#include <QtWidgets/qplaintextedit.h>
 #else
 #include <QtGui/qboxlayout.h>
 #include <QtGui/qformlayout.h>
@@ -73,6 +76,8 @@
 #include <QtGui/qapplication.h>
 #include <QtGui/qmessagebox.h>
 #include <QtGui/qscrollarea.h>
+#include <QtGui/qabstractbutton.h>
+#include <QtGui/qplaintextedit.h>
 #endif
 
 // ─── DzScript lifetime ─────────────────────────────────────────────────────────

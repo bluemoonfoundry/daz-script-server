@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include <vector>
 #include <dzpane.h>
 #include <QtCore/qpair.h>
 #include <QtCore/qthread.h>
@@ -179,6 +180,22 @@ public:
 
 	// Main-thread busy state — called from HTTP threads (lock-free atomic read via SceneEventBroker)
 	bool        isMainThreadBusy() const;
+	// Modal dialog state — sampled on the main thread by pollProgressBusy();
+	// workers read only the atomic flag or mutex-copied std::string snapshot.
+	struct ModalSnapshot {
+		bool                     active;
+		std::string              className;
+		std::string              title;
+		std::string              message;
+		std::vector<std::string> buttons;
+		long long                openedAtMs;
+
+		ModalSnapshot() : active(false), openedAtMs(0) {}
+	};
+	bool          isModalBlocked() const { return m_modalBlocked.load(); }
+	ModalSnapshot modalSnapshot() const;
+	std::string   modalBlockedErrorJson() const;
+	long long     mainThreadStallMs() const;
 	// How long a worker waits for the main thread to start its call before
 	// answering 503 (the request timeout; fixed while the server runs).
 	int         mainThreadQueueTimeoutSec() const { return m_nQueueTimeoutSec; }
@@ -382,6 +399,13 @@ private:
 	enum ProgressBusy { ProgressIdle = 0, ProgressForeground = 1, ProgressBackground = 2 };
 	QTimer*               m_pProgressPollTimer;
 	std::atomic<int>      m_progressBusy;
+	// Monotonic GUI-thread heartbeat (steady_clock ms) & modal snapshot.
+	// Written on the main thread by pollProgressBusy(); read on HTTP workers.
+	std::atomic<long long> m_lastGuiTickMs;
+	std::atomic<bool>      m_modalBlocked;
+	QPointer<QWidget>      m_pActiveModal;
+	mutable QMutex         m_modalMutex;
+	ModalSnapshot          m_modalSnapshot;
 	SceneEventBroker*     m_pEventBroker;     // SSE scene-change notification broker
 	RenderProgressBroker* m_pRenderProgress;  // SSE render progress notification broker
 

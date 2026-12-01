@@ -1972,6 +1972,35 @@ components:
             run, in milliseconds; null when none is. Once it passes 10 s, new
             main-thread requests get 503 STUDIO_BUSY at once instead of
             queueing behind it.
+        main_thread_state:
+          type: string
+          enum: [ready, busy, modal_blocked]
+          description: >-
+            Main-thread readiness: `modal_blocked` when a user-input Qt modal
+            dialog is active, `busy` when Studio is busy or the GUI heartbeat
+            exceeded the stall threshold, otherwise `ready`.
+        main_thread_stall_ms:
+          type: integer
+          description: >-
+            Milliseconds since the last main-thread timer tick while running
+            (0 when stopped).
+        modal:
+          type: object
+          nullable: true
+          description: >-
+            Non-sensitive summary of the active modal dialog when
+            `main_thread_state` is `modal_blocked`; null otherwise. Full title,
+            message, and button labels are returned on authenticated `423`
+            responses.
+          required: [active, class_name, duration_ms]
+          properties:
+            active:
+              type: boolean
+              enum: [true]
+            class_name:
+              type: string
+            duration_ms:
+              type: integer
 
     MetricsResponse:
       type: object
@@ -2271,6 +2300,7 @@ components:
             - REQUEST_ALREADY_FINISHED
             - SERVER_UNAVAILABLE
             - STUDIO_BUSY
+            - MODAL_BLOCKED
             - INTERNAL_ERROR
         error:
           type: string
@@ -2376,6 +2406,17 @@ components:
             error_code: STUDIO_BUSY
             error: "DAZ Studio's main thread is busy; please retry shortly"
             retryable: true
+    Locked:
+      description: DAZ Studio is blocked on a modal dialog waiting for user input
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error_code: MODAL_BLOCKED
+            error: "DAZ Studio is blocked on a modal dialog waiting for user input"
+            retryable: false
     IdempotencyInFlight:
       description: A request with this Idempotency-Key is still being processed (retry after `Retry-After`)
       content:

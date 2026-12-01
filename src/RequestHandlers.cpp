@@ -34,6 +34,10 @@ bool MiddlewareChain::run(HttpContext& ctx) const
 // work). Returns true, having written the 503, if the main thread is busy.
 static bool respondIfMainThreadBusy(DzScriptServerPane* pane, HttpContext& ctx)
 {
+    if (pane->isModalBlocked()) {
+        ctx.respond(423, pane->modalBlockedErrorJson());
+        return true;
+    }
     if (!pane->isMainThreadBusy()) return false;
     ctx.respond(503, ErrorResponse::build(ErrorCode::STUDIO_BUSY, pane->mainThreadBusyMessage()));
     ctx.setHeader("Retry-After", ServerConfig::RETRY_AFTER_BUSY_SEC);
@@ -303,6 +307,10 @@ AsyncExecuteHandler::AsyncExecuteHandler(DzScriptServerPane* pane, int maxScript
 
 void AsyncExecuteHandler::handle(HttpContext& ctx)
 {
+    if (m_pPane->isModalBlocked()) {
+        ctx.respond(423, m_pPane->modalBlockedErrorJson());
+        return;
+    }
     QByteArray bodyBytes(ctx.body.c_str(), (int)ctx.body.size());
     QByteArray corrBytes(ctx.correlationId.c_str(), (int)ctx.correlationId.size());
 #if DAZ_SDK_MAJOR_VERSION >= 6
@@ -332,6 +340,10 @@ AsyncScriptHandler::AsyncScriptHandler(DzScriptServerPane* pane) : m_pPane(pane)
 
 void AsyncScriptHandler::handle(HttpContext& ctx)
 {
+    if (m_pPane->isModalBlocked()) {
+        ctx.respond(423, m_pPane->modalBlockedErrorJson());
+        return;
+    }
     std::string scriptText;
     if (!m_pPane->lookupRegistryScript(ctx.urlMatch, scriptText)) {
         ctx.respond(404, ErrorResponse::build(ErrorCode::SCRIPT_NOT_FOUND, ctx.urlMatch));

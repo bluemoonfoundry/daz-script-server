@@ -441,6 +441,13 @@ void DzScriptServerPane::serveArtifactThumbnail(const httplib::Request& req, htt
 		return;
 	}
 
+	if (isModalBlocked()) {
+		std::fclose(file);
+		res.status = 423;
+		res.set_content(modalBlockedErrorJson(), "application/json");
+		return;
+	}
+
 	if (isMainThreadBusy()) {
 		std::fclose(file);
 		res.set_header("Retry-After", ServerConfig::RETRY_AFTER_BUSY_SEC);
