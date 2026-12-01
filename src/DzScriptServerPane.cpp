@@ -843,6 +843,13 @@ struct SceneFileBackup {
 	}
 
 	// On failure the temp copies are left on disk; firstCopy() names the scene's.
+	// TODO: QFile::remove() + QFile::copy() from QDir::tempPath() is not atomic
+	// (if copy fails or is interrupted, the target is left missing/partial,
+	// though the temp copy is preserved). If this becomes an issue in practice,
+	// stage each backup to a sibling temp file in the target's own directory
+	// first (so disk-full/I/O errors fail before touching the original), then
+	// replace via QFile::remove() + QFile::rename() (see SettingsService.cpp) or
+	// OS-native atomic replace (MoveFileExW on Windows, rename() on POSIX).
 	bool restore() {
 		bool ok = true;
 		for (int i = 0; i < files.size(); ++i) {
