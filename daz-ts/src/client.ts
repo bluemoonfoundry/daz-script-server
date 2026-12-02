@@ -24,6 +24,7 @@ import {
   type GeometryFramesOptions,
 } from "./geometryFrames.js";
 import type { ExecutionResult } from "./result.js";
+import type { UndoGroup } from "./undo.js";
 import { evaluateServerVersion, type VersionCheck } from "./version.js";
 import { sleep } from "./sleep.js";
 
@@ -426,6 +427,12 @@ export class DazClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly timeoutMs: number;
+  /**
+   * The open {@link UndoGroup} on this client, if any. While set,
+   * {@link execute} queues into it instead of sending.
+   * @internal
+   */
+  activeUndoGroup: UndoGroup | null = null;
 
   constructor(options: DazClientOptions = {}) {
     const { host = DEFAULT_HOST, port = DEFAULT_PORT, token = null, timeoutMs = 30_000 } = options;
@@ -527,10 +534,17 @@ export class DazClient {
   /**
    * Execute a DazScript string synchronously.
    *
+   * While an {@link UndoGroup} is open on this client, the call is queued
+   * instead of sent, and its result's `value` stays `null` until the group
+   * commits (see {@link UndoGroup}).
+   *
    * @param script - DazScript source code to execute.
    * @param args - Optional value passed into the script as `getArguments()[0]`. Must be JSON-serializable.
    */
   async execute(script: string, args?: unknown, opts: RetryOptions = {}): Promise<ExecutionResult> {
+    if (this.activeUndoGroup) {
+      return this.activeUndoGroup.defer(script, args, opts);
+    }
     const { retryOnBusy = false, maxWait = 30.0 } = opts;
     const payload: Record<string, unknown> = { script };
     if (args !== undefined) {
