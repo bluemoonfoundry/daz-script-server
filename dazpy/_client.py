@@ -426,6 +426,7 @@ class DazClient(_BaseClient):
         scene_update: bool = True,
         channels=None,
         values=None,
+        vertices: bool = True,
         timeout: float | None = None,
     ) -> GeometryFrames:
         """Export the deformed figure mesh and bone origins for several frames.
@@ -451,6 +452,10 @@ class DazClient(_BaseClient):
                 channel is restored afterwards; the result is then per set
                 (``result.sets[i]``), and ``result.restore_mismatches``
                 should be 0.
+            vertices: ``False`` returns bone origins only and skips the
+                mesh deformation, for pure bone IK. Requires *bones*; not
+                with *indices*/*surfaces*. ``result.vertices`` holds an
+                empty list per frame.
             timeout: HTTP timeout for this call; defaults to the client's.
                 Raise it for long frame lists on heavy figures.
 
@@ -459,7 +464,7 @@ class DazClient(_BaseClient):
         """
         payload = geometry_frames_payload(
             frames, node, indices, surfaces, bones, resolution, scene_update,
-            channels, values)
+            channels, values, vertices)
         resp = self._post("/geometry/frames", payload, timeout=timeout)
         _raise_for_error(resp)
         return parse_geometry_frames(resp.content, payload.get("bones", []))

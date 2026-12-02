@@ -177,7 +177,7 @@ def _channel_spec(spec) -> dict:
 
 def geometry_frames_payload(
     frames, node: str | None, indices, surfaces, bones, resolution: str, scene_update: bool,
-    channels=None, values=None,
+    channels=None, values=None, vertices: bool = True,
 ) -> dict:
     """Request body for ``POST /geometry/frames`` (shared by the sync and async clients)."""
     frames = [int(f) for f in frames]
@@ -198,6 +198,12 @@ def geometry_frames_payload(
         payload["resolution"] = resolution
     if not scene_update:
         payload["sceneUpdate"] = False
+    if not vertices:
+        if not bones:
+            raise ValueError("vertices=False needs bones")
+        if indices is not None or surfaces is not None:
+            raise ValueError("indices/surfaces need vertices=True")
+        payload["vertices"] = False
     if (channels is None) != (values is None):
         raise ValueError("channels and values must be given together")
     if channels is not None:

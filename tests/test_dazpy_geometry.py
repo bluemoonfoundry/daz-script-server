@@ -175,6 +175,44 @@ class TestGeometryFrames(unittest.TestCase):
                 client.export_geometry_frames([0], **kwargs)
         client._session.post.assert_not_called()
 
+    def test_export_bones_only_sends_vertices_false(self):
+        client = self._client(_dzgf([0, 10], [[], []], self.BONES))
+        gf = client.export_geometry_frames([0, 10], bones=["lHand"], vertices=False)
+        call = client._session.post.call_args
+        self.assertEqual(call.kwargs["json"],
+                         {"frames": [0, 10], "bones": ["lHand"], "vertices": False})
+        self.assertEqual(gf.num_vertices, 0)
+        self.assertEqual(gf.vertices, [[], []])
+        self.assertEqual(gf.bone("lHand"), [(10.0, 20.0, 30.0), (11.0, 21.0, 31.0)])
+
+    def test_bones_only_with_overrides_parses_v2(self):
+        bones = [[(10.0, 0.0, 0.0), (11.0, 0.0, 0.0)]]
+        client = self._client(_dzgf([0], [[]], bones, version=2, num_sets=2))
+        gf = client.export_geometry_frames(
+            [0], bones=["lHand"], vertices=False,
+            channels=[{"morph": "Smile"}], values=[[0], [1]])
+        self.assertEqual(client._session.post.call_args.kwargs["json"]["vertices"], False)
+        self.assertEqual(gf.num_sets, 2)
+        self.assertEqual(gf.num_vertices, 0)
+        self.assertEqual(gf.sets[1].bone("lHand"), [(11.0, 0.0, 0.0)])
+
+    def test_vertices_true_is_not_sent(self):
+        client = self._client(_dzgf([0], self.VERTS[:1], self.BONES[:1]))
+        client.export_geometry_frames([0], bones=["lHand"], vertices=True)
+        self.assertNotIn("vertices", client._session.post.call_args.kwargs["json"])
+
+    def test_export_rejects_bad_vertices_arguments_without_request(self):
+        client = self._client()
+        for kwargs in (
+            {"vertices": False},                                        # no bones
+            {"vertices": False, "bones": []},                           # empty bones
+            {"vertices": False, "bones": ["lHand"], "indices": [0]},    # subset
+            {"vertices": False, "bones": ["lHand"], "surfaces": ["Face"]},
+        ):
+            with self.subTest(kwargs), self.assertRaises(ValueError):
+                client.export_geometry_frames([0], **kwargs)
+        client._session.post.assert_not_called()
+
     def test_lookup_errors(self):
         gf = parse_geometry_frames(_dzgf([0, 10], self.VERTS, self.BONES), ["lHand"])
         with self.assertRaises(KeyError):

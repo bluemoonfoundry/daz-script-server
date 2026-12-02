@@ -272,6 +272,19 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 	const bool   hasSets       = !sets.empty();
 	const size_t evalsPerFrame = hasSets ? sets.size() : 1;
 
+	// Bones only (harvested from the BlackByteDE fork, 319b515): getWSPos()
+	// evaluates the joint chain on its own, so skipping forceCacheUpdate and the
+	// mesh read saves the deformation (~0.2 s per evaluation on a dressed figure).
+	bool withVerts = true;
+	if (body.contains("vertices")) {
+		const QVariant v = body.value("vertices");
+		if (v.type() != QVariant::Bool)
+			return jsonError(ErrorCode::INVALID_FIELD, "\"vertices\" must be true or false");
+		withVerts = v.toBool();
+	}
+	if (!withVerts && bones.empty())
+		return jsonError(ErrorCode::INVALID_FIELD, "\"vertices\": false needs \"bones\"");
+
 	// Vertex subset: explicit indices first, then the surfaces' facet vertices,
 	// each vertex once, in first-seen order.
 	DzFacetMesh* baseMesh = qobject_cast<DzFacetMesh*>(shape->getGeometry());
@@ -280,6 +293,8 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 	const QVariantList indexList   = body.value("indices").toList();
 	const QStringList  surfaceList = body.value("surfaces").toStringList();
 	const bool hasSubset = !indexList.isEmpty() || !surfaceList.isEmpty();
+	if (hasSubset && !withVerts)
+		return jsonError(ErrorCode::INVALID_FIELD, "\"indices\"/\"surfaces\" need \"vertices\": true");
 	if (hasSubset) {
 		if (!baseMesh)
 			return jsonError(ErrorCode::INTERNAL_ERROR, "figure geometry is not a facet mesh");
@@ -311,7 +326,7 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 	guard.resolution      = nullptr;
 	guard.resolutionValue = 0;
 	guard.sceneUpdate     = body.value("sceneUpdate", true).toBool();
-	if (resolutionMode == "base" && baseMesh) {
+	if (withVerts && resolutionMode == "base" && baseMesh) {
 		// The cached geometry is usually the base cage even at "High Resolution"
 		// (SubD is applied later), and toggling the level costs ~1 s of
 		// re-evaluation — so only switch when the vertex count says we must.
@@ -331,49 +346,61 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 	quint32 numVerts = 0;
 	int     frameVerts = 0;
 	quint32 restoreMismatches = 0;
+	QString sizeError;
 	const quint64 evals = (quint64)frames.size() * evalsPerFrame;
 	QByteArray vertData, boneData;
+	// Size the whole payload in 64-bit math before allocating anything: this
+	// runs on the main thread, and an oversized request must not exhaust memory
+	// or overflow the int sizes QByteArray takes (W12). Returns false if too big.
+	auto reserveOutput = [&]() -> bool {
+		const quint64 vertBytes = evals * numVerts * sizeof(DzPnt3);
+		const quint64 boneBytes = evals * bones.size() * 3 * sizeof(DzVec3::m_x);
+		const quint64 total = HEADER_BYTES + (quint64)frames.size() * sizeof(qint32)
+			+ (quint64)subset.size() * sizeof(quint32) + vertBytes + boneBytes;
+		if (total > GeometryExporter::MAX_OUTPUT_BYTES) {
+			sizeError = QString("output would be %1 bytes (max %2); request fewer frames, sets or a vertex subset")
+				.arg(total).arg(GeometryExporter::MAX_OUTPUT_BYTES);
+			return false;
+		}
+		vertData.reserve((int)vertBytes);
+		boneData.reserve((int)boneBytes);
+		return true;
+	};
+	// Without vertices numVerts stays 0, so the size is known before any channel is touched.
+	if (!withVerts && !reserveOutput())
+		return jsonError(ErrorCode::INVALID_FIELD, sizeError);
 	for (size_t k = 0; k < frames.size(); ++k) {
 		dzScene->setFrame(frames[k]);
 		// Restores this frame's channels before the next setFrame (or on error).
 		ChannelOverrides overrides(channels, dzScene->getTime(), restoreMismatches);
 		for (size_t s = 0; s < evalsPerFrame; ++s) {
 			if (hasSets) overrides.apply(sets[s]);
-			obj->forceCacheUpdate(fig);
-			DzVertexMesh* mesh = obj->getCachedGeom();
-			if (!mesh)
-				return jsonError(ErrorCode::INTERNAL_ERROR, "no cached geometry");
-			const int     n   = mesh->getNumVertices();
-			const DzPnt3* pts = mesh->getVerticesPtr();
-			if (k == 0 && s == 0) {
-				if (resolutionMode == "base" && baseMesh && n != baseVerts)
-					return jsonError(ErrorCode::INTERNAL_ERROR,
-						QString("cached mesh has %1 vertices, base mesh %2").arg(n).arg(baseVerts));
-				if (hasSubset && n < baseVerts)
-					return jsonError(ErrorCode::INTERNAL_ERROR, "cached mesh smaller than base mesh");
-				frameVerts = n;
-				numVerts   = hasSubset ? (quint32)subset.size() : (quint32)n;
-				// Size the whole payload in 64-bit math before allocating anything:
-				// this runs on the main thread, and an oversized request must not
-				// exhaust memory or overflow the int sizes QByteArray takes (W12).
-				const quint64 vertBytes = evals * numVerts * sizeof(DzPnt3);
-				const quint64 boneBytes = evals * bones.size() * 3 * sizeof(DzVec3::m_x);
-				const quint64 total = HEADER_BYTES + (quint64)frames.size() * sizeof(qint32)
-					+ (quint64)subset.size() * sizeof(quint32) + vertBytes + boneBytes;
-				if (total > GeometryExporter::MAX_OUTPUT_BYTES)
-					return jsonError(ErrorCode::INVALID_FIELD,
-						QString("output would be %1 bytes (max %2); request fewer frames, sets or a vertex subset")
-							.arg(total).arg(GeometryExporter::MAX_OUTPUT_BYTES));
-				vertData.reserve((int)vertBytes);
-				boneData.reserve((int)boneBytes);
-			} else if (n != frameVerts) {
-				return jsonError(ErrorCode::INTERNAL_ERROR, "vertex count changed between evaluations");
-			}
-			if (hasSubset) {
-				for (quint32 idx : subset)
-					vertData.append(reinterpret_cast<const char*>(pts[idx]), (int)sizeof(DzPnt3));
-			} else {
-				vertData.append(reinterpret_cast<const char*>(pts), n * (int)sizeof(DzPnt3));
+			if (withVerts) {
+				obj->forceCacheUpdate(fig);
+				DzVertexMesh* mesh = obj->getCachedGeom();
+				if (!mesh)
+					return jsonError(ErrorCode::INTERNAL_ERROR, "no cached geometry");
+				const int     n   = mesh->getNumVertices();
+				const DzPnt3* pts = mesh->getVerticesPtr();
+				if (k == 0 && s == 0) {
+					if (resolutionMode == "base" && baseMesh && n != baseVerts)
+						return jsonError(ErrorCode::INTERNAL_ERROR,
+							QString("cached mesh has %1 vertices, base mesh %2").arg(n).arg(baseVerts));
+					if (hasSubset && n < baseVerts)
+						return jsonError(ErrorCode::INTERNAL_ERROR, "cached mesh smaller than base mesh");
+					frameVerts = n;
+					numVerts   = hasSubset ? (quint32)subset.size() : (quint32)n;
+					if (!reserveOutput())
+						return jsonError(ErrorCode::INVALID_FIELD, sizeError);
+				} else if (n != frameVerts) {
+					return jsonError(ErrorCode::INTERNAL_ERROR, "vertex count changed between evaluations");
+				}
+				if (hasSubset) {
+					for (quint32 idx : subset)
+						vertData.append(reinterpret_cast<const char*>(pts[idx]), (int)sizeof(DzPnt3));
+				} else {
+					vertData.append(reinterpret_cast<const char*>(pts), n * (int)sizeof(DzPnt3));
+				}
 			}
 			for (DzBone* bone : bones) {
 				const DzVec3 p = bone->getWSPos();
@@ -381,9 +408,10 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 			}
 		}
 	}
-	if (hasSets) {
+	if (hasSets && withVerts) {
 		// The cache still holds the last override set; re-evaluate the restored
 		// state so later readers (and sceneUpdate=false callers) see the scene as it was.
+		// Bones-only calls never wrote override values into the cache, so skip it.
 		obj->forceCacheUpdate(fig);
 	}
 

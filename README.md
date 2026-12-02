@@ -1790,6 +1790,7 @@ DazScript loop, with bit-identical values.
 | `sceneUpdate` | no | Default `true`. `false` skips the final Scene update (about 130 ms); for back-to-back calls, let only the last one update |
 | `channels` | no | Override channels: `{"bone": "lIndex2", "property": "XRotate"}`, `{"node": "name/label", "property": p}`, `{"morph": "name/label"}` or `{"property": p}` on the figure. Properties and morphs match by name, then label. At most 1000 |
 | `values` | with `channels` | Override sets: one row per set, one number per channel |
+| `vertices` | no | Default `true`. `false` returns bone origins only and skips the mesh deformation (`numVerts` is 0), for pure bone IK. Needs `bones`; not with `indices`/`surfaces` |
 
 Without `indices` or `surfaces`, all vertices are returned. The original frame
 and resolution level are restored afterwards.
@@ -1803,6 +1804,11 @@ the override created is deleted, and a keyless channel loses the keys again
 and gets its value back. Frames × sets may not exceed 10000. The payload is
 then version 2 (below); its `mismatches` field counts restores the server
 could not verify and should be 0.
+
+**Bones only.** `"vertices": false` skips the mesh deformation and returns
+only the `bones` origins, which a bone IK loop needs. The layout is
+unchanged: `numVerts` is 0 and the vertex sections are empty. It works with
+and without override sets.
 
 **Response 200** (`application/octet-stream`, little-endian):
 
@@ -1837,8 +1843,9 @@ with DazClient() as client:
     print(gf.bone("lHand"))    # lHand origin for each frame
 
     # Two poses of the left index finger at frame 0, scene left untouched.
+    # vertices=False skips the mesh: only bone origins come back.
     gf = client.export_geometry_frames(
-        [0], bones=["lIndex3"],
+        [0], bones=["lIndex3"], vertices=False,
         channels=[{"bone": "lIndex2", "property": "XRotate"}],
         values=[[0], [60]])
     print(gf.sets[1].bone("lIndex3"))  # fingertip origin with the bend
