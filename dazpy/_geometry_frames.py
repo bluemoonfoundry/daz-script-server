@@ -7,8 +7,11 @@ from dataclasses import dataclass, field
 from .exceptions import ServerResponseError
 
 _MAGIC = b"DZGF"
-_HEADER = struct.Struct("<4s7I")  # magic, version, numFrames, numVerts, numBones, flags, reserved[2]
+# magic, version, numFrames, numVerts, numBones, flags, numSets, mismatches
+# (the last two are reserved zeros in v1)
+_HEADER = struct.Struct("<4s7I")
 _FLAG_INDICES = 0x1
+_FLAG_SETS = 0x2
 
 Point = tuple[float, float, float]
 
@@ -30,6 +33,13 @@ class GeometryFrames:
             (``indices`` or ``surfaces``) was requested, otherwise ``None``
             (``vertices[f][v]`` is then mesh vertex *v*).
         raw: The unparsed payload, e.g. for ``numpy.frombuffer``.
+        sets: Only with channel overrides (DZGF v2): one ``GeometryFrames``
+            per override set, in ``values`` row order, each holding that set's
+            per-frame ``vertices``/``bones``. The top-level ``vertices`` and
+            ``bones`` are then empty.
+        restore_mismatches: Only with channel overrides: channel restores the
+            server could not verify afterwards (key count or value differ).
+            Should be 0; anything else means the scene may have changed.
     """
 
     frames: list[int]
@@ -38,6 +48,8 @@ class GeometryFrames:
     bone_names: list[str] = field(default_factory=list)
     indices: list[int] | None = None
     raw: bytes = field(default=b"", repr=False)
+    sets: list[GeometryFrames] | None = field(default=None, repr=False)
+    restore_mismatches: int = 0
 
     @property
     def num_frames(self) -> int:
@@ -46,10 +58,22 @@ class GeometryFrames:
     @property
     def num_vertices(self) -> int:
         """Vertices per frame (the subset size if a subset was requested)."""
+        if self.sets:
+            return self.sets[0].num_vertices
         return len(self.vertices[0]) if self.vertices else 0
+
+    @property
+    def num_sets(self) -> int:
+        """Override sets per frame (0 without channel overrides)."""
+        return len(self.sets) if self.sets else 0
+
+    def _require_single_set(self) -> None:
+        if self.sets:
+            raise ValueError("payload has override sets; use .sets[i].frame() / .sets[i].bone()")
 
     def frame(self, frame: int) -> list[Point]:
         """Vertices for frame number *frame* (not a list position)."""
+        self._require_single_set()
         try:
             return self.vertices[self.frames.index(frame)]
         except ValueError:
@@ -57,6 +81,7 @@ class GeometryFrames:
 
     def bone(self, name: str) -> list[Point]:
         """World-space origin of bone *name* for every frame, in frame order."""
+        self._require_single_set()
         try:
             b = self.bone_names.index(name)
         except ValueError:
@@ -87,14 +112,18 @@ def parse_geometry_frames(data: bytes, bone_names: list[str] | None = None) -> G
 
     if len(data) < _HEADER.size:
         raise bad(f"{len(data)} bytes is shorter than the {_HEADER.size}-byte header")
-    magic, version, n_frames, n_verts, n_bones, flags, _r0, _r1 = _HEADER.unpack_from(data, 0)
+    magic, version, n_frames, n_verts, n_bones, flags, n_sets, mismatches = _HEADER.unpack_from(data, 0)
     if magic != _MAGIC:
         raise bad(f"magic {magic!r}, expected {_MAGIC!r}")
-    if version != 1:
+    if version not in (1, 2):
         raise bad(f"unsupported version {version}")
+    has_sets = bool(flags & _FLAG_SETS)
+    if (version == 2) != has_sets or (has_sets and n_sets < 1):
+        raise bad(f"version {version} with flags {flags:#x} and {n_sets} sets")
+    evals = n_sets if has_sets else 1
     has_indices = bool(flags & _FLAG_INDICES)
     expected = (_HEADER.size + 4 * n_frames + (4 * n_verts if has_indices else 0)
-                + 12 * n_frames * n_verts + 12 * n_frames * n_bones)
+                + 12 * n_frames * evals * n_verts + 12 * n_frames * evals * n_bones)
     if len(data) != expected:
         raise bad(f"{len(data)} bytes, header implies {expected}")
     if bone_names is not None and len(bone_names) != n_bones:
@@ -107,24 +136,48 @@ def parse_geometry_frames(data: bytes, bone_names: list[str] | None = None) -> G
     if has_indices:
         indices = list(struct.unpack_from(f"<{n_verts}I", data, off))
         off += 4 * n_verts
-    vertices = []
+    # Evaluation order is frame-major: verts[frame][set][vert], bones likewise.
+    vertices = [[] for _ in range(evals)]
     for _ in range(n_frames):
-        vertices.append(_points(data, off, n_verts))
-        off += 12 * n_verts
-    bones = []
+        for s in range(evals):
+            vertices[s].append(_points(data, off, n_verts))
+            off += 12 * n_verts
+    bones = [[] for _ in range(evals)]
     for _ in range(n_frames):
-        bones.append(_points(data, off, n_bones))
-        off += 12 * n_bones
+        for s in range(evals):
+            bones[s].append(_points(data, off, n_bones))
+            off += 12 * n_bones
 
-    return GeometryFrames(
-        frames=frames, vertices=vertices, bones=bones,
-        bone_names=list(bone_names) if bone_names is not None else [],
-        indices=indices, raw=bytes(data),
-    )
+    names = list(bone_names) if bone_names is not None else []
+    raw = bytes(data)
+    if not has_sets:
+        return GeometryFrames(frames=frames, vertices=vertices[0], bones=bones[0],
+                              bone_names=names, indices=indices, raw=raw)
+    sets = [GeometryFrames(frames=frames, vertices=vertices[s], bones=bones[s],
+                           bone_names=names, indices=indices)
+            for s in range(evals)]
+    return GeometryFrames(frames=frames, vertices=[], bones=[], bone_names=names,
+                          indices=indices, raw=raw, sets=sets,
+                          restore_mismatches=mismatches)
+
+
+def _channel_spec(spec) -> dict:
+    """Validate one ``channels`` entry (see ``POST /geometry/frames``)."""
+    if not isinstance(spec, dict):
+        raise ValueError(f"channel spec must be a dict, got {spec!r}")
+    keys = set(spec)
+    if keys == {"morph"} or keys in ({"property"}, {"bone", "property"}, {"node", "property"}):
+        if not all(isinstance(v, str) and v for v in spec.values()):
+            raise ValueError(f"channel spec values must be non-empty strings: {spec!r}")
+        return dict(spec)
+    raise ValueError(
+        "channel spec must be {'morph': m}, {'property': p}, {'bone': b, 'property': p} "
+        f"or {{'node': n, 'property': p}}, got {spec!r}")
 
 
 def geometry_frames_payload(
     frames, node: str | None, indices, surfaces, bones, resolution: str, scene_update: bool,
+    channels=None, values=None,
 ) -> dict:
     """Request body for ``POST /geometry/frames`` (shared by the sync and async clients)."""
     frames = [int(f) for f in frames]
@@ -145,4 +198,16 @@ def geometry_frames_payload(
         payload["resolution"] = resolution
     if not scene_update:
         payload["sceneUpdate"] = False
+    if (channels is None) != (values is None):
+        raise ValueError("channels and values must be given together")
+    if channels is not None:
+        specs = [_channel_spec(c) for c in channels]
+        rows = [[float(v) for v in row] for row in values]
+        if not specs or not rows:
+            raise ValueError("channels and values must not be empty")
+        for i, row in enumerate(rows):
+            if len(row) != len(specs):
+                raise ValueError(f"values[{i}] has {len(row)} entries, expected {len(specs)}")
+        payload["channels"] = specs
+        payload["values"] = rows
     return payload

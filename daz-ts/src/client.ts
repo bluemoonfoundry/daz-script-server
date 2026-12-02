@@ -17,6 +17,12 @@ import {
   StudioBusyError,
 } from "./exceptions.js";
 import { buildOperationsScript } from "./batch.js";
+import {
+  buildGeometryFramesPayload,
+  parseGeometryFrames,
+  type GeometryFrames,
+  type GeometryFramesOptions,
+} from "./geometryFrames.js";
 import type { ExecutionResult } from "./result.js";
 import { evaluateServerVersion, type VersionCheck } from "./version.js";
 import { sleep } from "./sleep.js";
@@ -465,12 +471,16 @@ export class DazClient {
     }
   }
 
-  private post(pathname: string, payload: unknown): Promise<Response> {
-    return this.fetchWithTimeout(`${this.baseUrl}${pathname}`, {
-      method: "POST",
-      headers: { ...this.headers, "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+  private post(pathname: string, payload: unknown, timeoutMs?: number): Promise<Response> {
+    return this.fetchWithTimeout(
+      `${this.baseUrl}${pathname}`,
+      {
+        method: "POST",
+        headers: { ...this.headers, "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      { timeoutMs },
+    );
   }
 
   private get(pathname: string, params?: Record<string, string>, timeoutMs?: number): Promise<Response> {
@@ -1044,6 +1054,25 @@ export class DazClient {
       throw new DazError(`capabilities failed (${resp.status}): ${msg}`);
     }
     return (await resp.json()) as ServerCapabilities;
+  }
+
+  /**
+   * Export the deformed figure mesh and bone origins for several frames in one
+   * native call (`POST /geometry/frames`). With `channels` + `values`, every
+   * frame is evaluated once per override set and the channels are restored
+   * afterwards; the result is then per set (`result.sets[i]`) and
+   * `result.restoreMismatches` should be 0.
+   */
+  async exportGeometryFrames(frames: number[], opts: GeometryFramesOptions = {}): Promise<GeometryFrames> {
+    const payload = buildGeometryFramesPayload(frames, opts);
+    const resp = await this.post("/geometry/frames", payload, opts.timeoutMs);
+    const errData = await raiseForError(resp);
+    if (errData) {
+      const msg = (errData.error as string) ?? `HTTP ${resp.status}`;
+      const detail = typeof errData.detail === "string" ? `: ${errData.detail}` : "";
+      throw new DazError(`exportGeometryFrames failed (${resp.status}): ${msg}${detail}`);
+    }
+    return parseGeometryFrames(await resp.arrayBuffer(), (payload.bones as string[] | undefined) ?? []);
   }
 
   /**

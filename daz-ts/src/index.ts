@@ -13,6 +13,8 @@ export type {
   StreamOptions,
 } from "./client.js";
 export { parseSseStream, FINAL_REQUEST_STATUSES } from "./client.js";
+export { buildGeometryFramesPayload, parseGeometryFrames } from "./geometryFrames.js";
+export type { GeometryChannel, GeometryFrames, GeometryFramesOptions, Point as GeometryPoint } from "./geometryFrames.js";
 
 export type { ExecutionResult } from "./result.js";
 
