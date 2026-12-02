@@ -3,7 +3,26 @@
 #include "PaneInternal.h"
 #include "RenderScriptBuilder.h"
 
+#include <QSet>
+
 using namespace RenderScriptBuilder;
+
+// The render script itself falls back to the current camera when the label
+// is unknown, so every render route checks the camera before queueing (s2uz).
+bool DzScriptServerPane::renderCameraExists(const QString& camera)
+{
+    if (camera.isEmpty())
+        return true;
+    QString validateScript = "(function() {\n"
+        "  return Scene.findCameraByLabel(\""
+        + QString::fromStdString(JsonStd::escape(JsonStd::qstrToStd(camera)))
+        + "\") ? 'OK' : 'NOT_FOUND';\n"
+        "})()";
+    ensurePersistentScript()->clear();
+    m_pPersistentScript->setCode(validateScript);
+    ScriptRunResult valRunResult = runDazScript(m_pPersistentScript, QVariantMap(), QString());
+    return !(valRunResult.success && valRunResult.result.toString() == "NOT_FOUND");
+}
 
 // ─── Render submission ───────────────────────────────────────────────────────
 
@@ -118,6 +137,11 @@ HttpResult DzScriptServerPane::handleAsyncRenderEnqueue(const QByteArray& jsonBo
         // error at execution time rather than blocking enqueue.
     }
 
+    // ── Pre-flight: validate camera reference against the current scene ───
+    if (!renderCameraExists(camera))
+        return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+            "Camera not found in scene: " + JsonStd::qstrToStd(camera))));
+
     // ── Generate and enqueue render job ───────────────────────────────────
     QString renderScript = buildRenderScript(
         outputPath, width, height, camera, engine, iraySamples, resetMorphs, figureSpecs);
@@ -211,6 +235,7 @@ HttpResult DzScriptServerPane::handleAsyncRenderBatchEnqueue(const QByteArray& j
     };
     QList<VariantSpec> specs;
     specs.reserve(variants.size());
+    QSet<QString> checkedCameras;
 
     for (int vi = 0; vi < variants.size(); ++vi) {
         QVariantMap v = variants[vi].toMap();
@@ -316,6 +341,14 @@ HttpResult DzScriptServerPane::handleAsyncRenderBatchEnqueue(const QByteArray& j
                         viStr + ": Figure not found in scene: " + JsonStd::qstrToStd(missing))));
                 }
             }
+        }
+
+        // Pre-flight: validate the camera (variants share a camera, so check each once)
+        if (!camera.isEmpty() && !checkedCameras.contains(camera)) {
+            if (!renderCameraExists(camera))
+                return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+                    viStr + ": Camera not found in scene: " + JsonStd::qstrToStd(camera))));
+            checkedCameras.insert(camera);
         }
 
         VariantSpec vs;
@@ -435,19 +468,9 @@ HttpResult DzScriptServerPane::handleAsyncRenderAnimationEnqueue(const QByteArra
             "engine must be one of: iray, viewport, filament")));
 
     // ── Pre-flight: validate camera reference against the current scene ───
-    if (!camera.isEmpty()) {
-        QString validateScript = "(function() {\n"
-            "  return Scene.findCameraByLabel(\""
-            + QString::fromStdString(JsonStd::escape(JsonStd::qstrToStd(camera)))
-            + "\") ? 'OK' : 'NOT_FOUND';\n"
-            "})()";
-        ensurePersistentScript()->clear();
-        m_pPersistentScript->setCode(validateScript);
-        ScriptRunResult valRunResult = runDazScript(m_pPersistentScript, QVariantMap(), QString());
-        if (valRunResult.success && valRunResult.result.toString() == "NOT_FOUND")
-            return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
-                "Camera not found in scene: " + JsonStd::qstrToStd(camera))));
-    }
+    if (!renderCameraExists(camera))
+        return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+            "Camera not found in scene: " + JsonStd::qstrToStd(camera))));
 
     // ── Generate and enqueue animation render job ─────────────────────────
     // Server-owned per-job frame report (see buildAnimationRenderScript).

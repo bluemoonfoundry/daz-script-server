@@ -1288,7 +1288,7 @@ components:
           example: 1080
         camera:
           type: string
-          description: Scene-panel label of the camera to use
+          description: Scene-panel label of the camera to use (400 if not found)
           example: "Camera 1"
         engine:
           type: string
@@ -1418,6 +1418,7 @@ components:
           example: 1080
         camera:
           type: string
+          description: Scene-panel label of the camera to use (400 if not found)
           example: "Camera 1"
         variants:
           type: array

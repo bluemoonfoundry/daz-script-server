@@ -141,6 +141,9 @@ public slots:
 	                                                    const QByteArray& correlationId);
 	Q_INVOKABLE HttpResult handleAsyncRenderAnimationEnqueue(const QByteArray& jsonBody,
 	                                                        const QByteArray& correlationId);
+	// Main thread. False only when the scene has no camera with this label;
+	// a pre-flight script that fails to run lets the job through (s2uz).
+	bool renderCameraExists(const QString& camera);
 
 	// Scene I/O helpers — called on the main thread through callOnMainThread().
 	Q_INVOKABLE HttpResult handleSaveCopy(const QByteArray& jsonBody);
