@@ -1991,7 +1991,10 @@ class TestGeometryFrames(unittest.TestCase):
         self.assertEqual(r.status_code, 400, r.text)
 
     # Channel overrides (3p12): DazScript that snapshots/sets up the channels
-    # under test. args: {bone, child, frame, setup}. With setup, YRotate gets
+    # under test. args: {bone, child, frame, setup}. Times are ticks. On DS4 an
+    # unanimated channel has one key at 0 (DS6 may have none), so at a frame
+    # other than 0 XRotate and the morph test "keyed, no key at the frame" or
+    # "no keys". With setup, YRotate gets
     # keys at frame and frame+10 (key at the frame), ZRotate at frame+5 and
     # frame+15 (keyed, no key at the frame); XRotate and the morph are left
     # as they are. Returns per-channel {keys: [[t, v]...], value} plus names.
@@ -2009,8 +2012,8 @@ class TestGeometryFrames(unittest.TestCase):
             for (var b = 0; b < bones.length && !bone; b++) {
                 for (var c = 0; c < bones[b].getNumNodeChildren(); c++) {
                     var ch = bones[b].getNodeChild(c);
-                    if (ch.inherits("DzBone") && bones[b].getParent() &&
-                        bones[b].getParent().inherits("DzBone")) {
+                    if (ch.inherits("DzBone") && bones[b].getNodeParent() &&
+                        bones[b].getNodeParent().inherits("DzBone")) {
                         bone = bones[b]; child = ch; break;
                     }
                 }
@@ -2021,7 +2024,8 @@ class TestGeometryFrames(unittest.TestCase):
             var mod = obj.getModifier(m);
             if (mod.inherits("DzMorph") && mod.getValueChannel()) morph = mod;
         }
-        var step = Scene.getTimeStep(), tm = a.frame * step;
+        // DzTime only converts through arithmetic (Number()/JSON give 0/{} on DS4).
+        var step = Scene.getTimeStep() * 1, tm = a.frame * step;
         var props = {x: bone.getXRotControl(), y: bone.getYRotControl(),
                      z: bone.getZRotControl()};
         if (morph) props.m = morph.getValueChannel();
@@ -2035,7 +2039,7 @@ class TestGeometryFrames(unittest.TestCase):
             if (!props.hasOwnProperty(k)) continue;
             var p = props[k], keys = [];
             for (var n = 0; n < p.getNumKeys(); n++)
-                keys.push([p.getKeyTime(n), p.getKeyValue(n)]);
+                keys.push([p.getKeyTime(n) * 1, p.getKeyValue(n)]);  // DzTime -> ticks
             out.channels[k] = {keys: keys, value: p.getLocalValue(tm)};
         }
         return out;
@@ -2073,7 +2077,9 @@ class TestGeometryFrames(unittest.TestCase):
         self.assertTrue(state.get("success"), state)
         if state["result"]["figures"] == 0:
             self.skipTest("needs a figure in the scene")
-        frame = state["result"]["frame"]
+        # Away from the playhead and from frame 0, where unanimated DS4
+        # channels carry their single key.
+        frame = state["result"]["frame"] + 3
 
         def run(script, args):
             resp = execute(script=iife(script), args=args).json()
