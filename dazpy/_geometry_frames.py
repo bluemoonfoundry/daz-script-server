@@ -137,12 +137,12 @@ def parse_geometry_frames(data: bytes, bone_names: list[str] | None = None) -> G
         indices = list(struct.unpack_from(f"<{n_verts}I", data, off))
         off += 4 * n_verts
     # Evaluation order is frame-major: verts[frame][set][vert], bones likewise.
-    vertices = [[] for _ in range(evals)]
+    vertices: list[list[list[Point]]] = [[] for _ in range(evals)]
     for _ in range(n_frames):
         for s in range(evals):
             vertices[s].append(_points(data, off, n_verts))
             off += 12 * n_verts
-    bones = [[] for _ in range(evals)]
+    bones: list[list[list[Point]]] = [[] for _ in range(evals)]
     for _ in range(n_frames):
         for s in range(evals):
             bones[s].append(_points(data, off, n_bones))
