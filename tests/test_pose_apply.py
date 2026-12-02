@@ -88,8 +88,8 @@ def test_studio_called_read_then_one_write():
     assert "_readRig" in st.scripts[0]
     w = st.scripts[1]
     assert "__pose_write__" in w
-    assert w.index("beginUndo()") < w.index("setValue(") < w.index("acceptUndo(")
-    assert "cancelUndo()" in w
+    assert w.index("UndoStack.beginHold()") < w.index("setValue(") < w.index("UndoStack.accept(")
+    assert "UndoStack.cancel()" in w
 
 
 def test_write_sets_only_changed_channels():
@@ -116,10 +116,10 @@ def test_write_sets_hand_dials():
 def test_undo_label_names_goal():
     st = FakeStudio()
     pose_upper_body(_skel(st), goal="fold_arms")
-    assert 'acceptUndo("Pose: fold_arms")' in st.write_script
+    assert 'UndoStack.accept("Pose: fold_arms")' in st.write_script
     st = FakeStudio()
     pose_upper_body(_skel(st), targets=[{"effector": "left_hand", "at": [40, 110, 95]}])
-    assert 'acceptUndo("Pose: targets")' in st.write_script
+    assert 'UndoStack.accept("Pose: targets")' in st.write_script
 
 
 def test_unreachable_still_writes_and_reports():
@@ -146,7 +146,7 @@ def test_pose_upper_body_unknown_surface_writes_nothing():
                side_effect=NodeNotFoundError("Node not found: 'Desk'")):
         with pytest.raises(NodeNotFoundError):
             pose_upper_body(_skel(st), goal="chin_in_hands", surface="Desk")
-    assert not st.calls("beginUndo")
+    assert not st.calls("UndoStack.beginHold")
     assert not st.calls("__pose_write__")
 
 

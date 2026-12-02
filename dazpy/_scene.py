@@ -1302,6 +1302,10 @@ class DazScene:
     def undo(self, label: str) -> UndoGroup:
         """Return a context manager that groups all enclosed changes into a single undo step.
 
+        Changes inside the block are queued and sent as one script when the
+        block ends, so their results are not available until then. See
+        :class:`~dazpy.UndoGroup` for details.
+
         Args:
             label: The label shown in DAZ Studio's Edit > Undo menu.
 

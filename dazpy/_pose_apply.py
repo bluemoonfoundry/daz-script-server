@@ -133,11 +133,13 @@ def _write_body(rig: PoseRig, mapping: RigMapping, angles: Mapping[str, Sequence
                 label: str) -> tuple[str, list[str]]:
     """One script: open an undo group, set channels and dials, read back, close the group.
 
-    The group opens and closes inside this script: a ``beginUndo`` sent in a
-    separate request records nothing on DS4 (live-verified), so the pose would
-    not be undoable and Ctrl+Z would undo whatever came before it.
+    The group opens and closes inside this script: a hold opened in a separate
+    request records nothing on DS4 (live-verified), so the pose would not be
+    undoable and Ctrl+Z would undo whatever came before it. ``UndoStack`` is
+    called directly because Studio 6's global ``beginUndo()``/``acceptUndo()``
+    record nothing when run through the server (live-verified, bd dj0n).
     """
-    lines = ["// __pose_write__", "var _missing = [];", "beginUndo();", "try {"]
+    lines = ["// __pose_write__", "var _missing = [];", "UndoStack.beginHold();", "try {"]
     changed: list[str] = []
     for bone, eul in angles.items():
         cur = rig.bones[bone].euler
@@ -163,10 +165,10 @@ def _write_body(rig: PoseRig, mapping: RigMapping, angles: Mapping[str, Sequence
         " for (var _i = 0; _i < _rb.length; _i++) {"
         " var _b = _node.findBone(_rb[_i]); var _p = _b.getWSPos(); var _r = _b.getWSRot();"
         " _out[_rb[_i]] = {pos: [_p.x, _p.y, _p.z], rot: {x: _r.x, y: _r.y, z: _r.z, w: _r.w}}; }"
-        f" acceptUndo({ScriptBuilder.to_js(label)});"
+        f" UndoStack.accept({ScriptBuilder.to_js(label)});"
         " return {readback: _out, missing_dials: _missing};"
     )
-    lines.append("} catch (_e) { cancelUndo(); throw _e; }")
+    lines.append("} catch (_e) { UndoStack.cancel(); throw _e; }")
     return "\n".join(lines), changed
 
 
