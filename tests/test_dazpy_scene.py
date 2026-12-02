@@ -19,6 +19,7 @@ from dazpy.exceptions import ConnectionError as DazConnectionError
 from dazpy.exceptions import TimeoutError as DazTimeoutError
 from dazpy import (
     BoneProfile,
+    UndoStatus,
 )
 from dazpy._node import DazNode, NodeIdentifier
 from dazpy._scene import DazScene
@@ -1263,18 +1264,71 @@ class TestSceneSnapshot(unittest.TestCase):
         self.assertIn("getRotationOrder().toString()", script)
 
     def test_undo_last_uses_global_undo_stack(self):
-        client = mock_client(None)
-        DazScene(client).undo_last()
-        script = client.execute.call_args[0][0]
-        self.assertIn("UndoStack.undo()", script)
+        client = mock_client({"done": ["Move"]})
+        self.assertEqual(DazScene(client).undo_last(), ["Move"])
+        script, args = client.execute.call_args[0]
+        self.assertIn("st.undo()", script)
+        self.assertIn("var st = UndoStack;", script)
         self.assertNotIn("getUndoStack", script)
+        self.assertEqual(args, {"steps": 1, "redo": False})
 
     def test_redo_last_uses_global_undo_stack(self):
-        client = mock_client(None)
-        DazScene(client).redo_last()
-        script = client.execute.call_args[0][0]
-        self.assertIn("UndoStack.redo()", script)
+        client = mock_client({"done": ["Move", "Rotate"]})
+        self.assertEqual(DazScene(client).redo_last(steps=3), ["Move", "Rotate"])
+        script, args = client.execute.call_args[0]
+        self.assertIn("st.redo()", script)
         self.assertNotIn("getUndoStack", script)
+        self.assertEqual(args, {"steps": 3, "redo": True})
+
+    def test_undo_last_only_explicit_false_stops(self):
+        # Older builds return nothing from undo(); only `=== false` is a failure.
+        client = mock_client({"done": []})
+        DazScene(client).undo_last()
+        self.assertIn("=== false) break;", client.execute.call_args[0][0])
+
+    def test_undo_last_rejects_bad_steps(self):
+        client = mock_client({"done": []})
+        for bad in (-1, 1.5, True, "2"):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                DazScene(client).undo_last(bad)
+        client.execute.assert_not_called()
+
+    def test_undo_last_zero_steps_and_non_dict_value(self):
+        client = mock_client(None)  # e.g. queued inside an UndoGroup
+        self.assertEqual(DazScene(client).undo_last(0), [])
+        self.assertEqual(client.execute.call_args[0][1], {"steps": 0, "redo": False})
+
+    def test_undo_status_parses_stack(self):
+        client = mock_client({
+            "done": [], "can_undo": True, "can_redo": False,
+            "undo_caption": "Move", "redo_caption": "",
+            "undo_steps": 4, "redo_steps": 0,
+        })
+        status = DazScene(client).undo_status()
+        self.assertEqual(status, UndoStatus(
+            can_undo=True, can_redo=False, undo_caption="Move", redo_caption=None,
+            undo_steps=4, redo_steps=0))
+        self.assertEqual(client.execute.call_args[0][1], {"steps": 0, "redo": False})
+        self.assertIn('typeof st[fn] === "function"', client.execute.call_args[0][0])
+
+    def test_undo_status_counts_missing_on_old_builds(self):
+        client = mock_client({"can_undo": False, "can_redo": False, "undo_caption": "",
+                              "redo_caption": "", "undo_steps": None, "redo_steps": None})
+        status = DazScene(client).undo_status()
+        self.assertIsNone(status.undo_steps)
+        self.assertIsNone(status.redo_steps)
+        self.assertIsNone(status.undo_caption)
+
+    def test_undo_step_js_matches_daz_ts(self):
+        """daz-ts/src/undo.ts carries the same UNDO_STEP_JS, character for character."""
+        import re
+        from dazpy._undo import UNDO_STEP_JS
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with open(os.path.join(root, "daz-ts", "src", "undo.ts"), encoding="utf-8") as fh:
+            src = fh.read()
+        block = re.search(r"export const UNDO_STEP_JS = `(.*?)`;", src, re.S)
+        self.assertIsNotNone(block, "UNDO_STEP_JS not found in daz-ts/src/undo.ts")
+        self.assertEqual(block.group(1), UNDO_STEP_JS)
 
     def test_scene_snapshot_filter_serialized(self):
         client = mock_client([])

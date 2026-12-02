@@ -127,3 +127,9 @@ UndoGroup
    :members:
    :undoc-members:
    :show-inheritance:
+
+UndoStatus
+----------
+
+.. autoclass:: dazpy.UndoStatus
+   :members:

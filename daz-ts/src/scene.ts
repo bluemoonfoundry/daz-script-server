@@ -7,7 +7,7 @@ import { applyInteractionRecipeToScene, type ApplyInteractionRecipeOptions, type
 import { executeLong } from "./polling.js";
 import { ScriptBuilder } from "./scriptBuilder.js";
 import { DazSkeleton } from "./skeleton.js";
-import { withUndo } from "./undo.js";
+import { stepUndoStack, type UndoStatus, withUndo } from "./undo.js";
 import { sleep } from "./sleep.js";
 
 const LIGHT_TYPE_CLASSES: Record<string, string> = {
@@ -644,13 +644,39 @@ export class DazScene {
     await this.client.execute(ScriptBuilder.iife(`Scene.loopPlayback(${ScriptBuilder.serializeArg(on)});`));
   }
 
-  /** Step back one level in DAZ Studio's undo stack (the *global* stack — use {@link undo} to group a series of changes instead). */
-  async undoLast(): Promise<void> {
-    await this.client.execute(ScriptBuilder.iife("App.getUndoStack().undo();"));
+  /**
+   * The state of DAZ Studio's global undo stack: whether undo/redo are
+   * available, the captions Edit > Undo and Edit > Redo show, and how many
+   * steps each way are on the stack. Changes nothing.
+   */
+  async undoStatus(): Promise<UndoStatus> {
+    const { status } = await stepUndoStack(this.client, 0, false);
+    return status ?? { canUndo: false, canRedo: false, undoCaption: null, redoCaption: null, undoSteps: null, redoSteps: null };
   }
 
-  async redoLast(): Promise<void> {
-    await this.client.execute(ScriptBuilder.iife("App.getUndoStack().redo();"));
+  /**
+   * Step back `steps` levels (default 1) in DAZ Studio's undo stack, as
+   * Ctrl+Z / Edit > Undo does; stops early when there is nothing left to
+   * undo. This steps the *global* stack — use {@link undo} to group a series
+   * of changes instead.
+   *
+   * @returns The captions of the steps undone, most recent first (fewer than
+   *   `steps` when the stack ran out). See {@link undoStatus} for what is left.
+   * @throws Error if `steps` is not a non-negative integer.
+   */
+  async undoLast(steps = 1): Promise<string[]> {
+    return (await stepUndoStack(this.client, steps, false)).done;
+  }
+
+  /**
+   * Step forward `steps` levels (default 1) in DAZ Studio's undo stack, as
+   * Ctrl+Y / Edit > Redo does; stops early when there is nothing left to redo.
+   *
+   * @returns The captions of the steps redone, in the order redone.
+   * @throws Error if `steps` is not a non-negative integer.
+   */
+  async redoLast(steps = 1): Promise<string[]> {
+    return (await stepUndoStack(this.client, steps, true)).done;
   }
 
   async isSimulating(): Promise<boolean> {

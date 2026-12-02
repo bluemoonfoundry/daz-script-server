@@ -93,7 +93,7 @@ from ._interaction import (
     prepare_interaction_recipe,
     resolve_interaction_target,
 )
-from ._undo import UndoGroup
+from ._undo import UndoGroup, UndoStatus
 from ._pose import DazPose
 from ._scene_state import DazSceneState
 from ._animation import DazAnimation
@@ -267,6 +267,7 @@ __all__ = [
     "prepare_interaction_recipe",
     "resolve_interaction_target",
     "UndoGroup",
+    "UndoStatus",
     "DazPose",
     "DazSceneState",
     "DazAnimation",

@@ -69,7 +69,7 @@ export { DazGeometry } from "./geometry.js";
 export { DazViewport } from "./viewport.js";
 export { DazTimeline } from "./timeline.js";
 
-export { UndoGroup, withUndo } from "./undo.js";
+export { UndoGroup, withUndo, type UndoStatus } from "./undo.js";
 
 export { DazRenderSettings } from "./render.js";
 export type { Canvas, RenderOptions, RenderOutcome } from "./render.js";
