@@ -320,6 +320,28 @@ class TestContentAssetMorphLoader(unittest.TestCase):
         with self.assertRaises(exceptions.DazError):
             DazNode(client, NodeIdentifier("9", kind="element_id")).load_morph("C:/m.obj", load_mode="Bad")
 
+    def test_load_morph_reverse_deformations_error_code(self):
+        """iahl: applyReverseDeformationsPose() returns a DzError code, 0 = success."""
+        client = mock_client({"status": "ok", "morph": "M", "log": "", "control": None})
+        DazNode(client, NodeIdentifier("9", kind="element_id")).load_morph(
+            "C:/m.obj", reverse_deformations=True,
+            reverse_deformations_pose_path="C:/poses/tpose.duf")
+        script = client.execute.call_args[0][0]
+        self.assertNotIn("!loader.applyReverseDeformationsPose()", script)
+        self.assertIn("var rdErr = loader.applyReverseDeformationsPose();", script)
+        self.assertIn("if (rdErr !== 0)", script)
+
+    def test_load_morph_reverse_pose_existence_checked_first(self):
+        """iahl: a missing pose file pops two blocking modals, so check it first."""
+        client = mock_client({"status": "ok", "morph": "M", "log": "", "control": None})
+        DazNode(client, NodeIdentifier("9", kind="element_id")).load_morph(
+            "C:/m.obj", reverse_deformations=True,
+            reverse_deformations_pose_path="C:/poses/tpose.duf")
+        script = client.execute.call_args[0][0]
+        check = script.index("new DzFileInfo(rdPose).exists()")
+        self.assertLess(check, script.index("loader.setReverseDeformationsPose("))
+        self.assertLess(check, script.index("loader.applyReverseDeformationsPose()"))
+
 
 class TestKeyColor(unittest.TestCase):
     def test_key_color(self):

@@ -72,10 +72,19 @@ _LOADER_JS = """
         if (has("propertyGroupPath")) loader.setPropertyGroupPath(String(o.propertyGroupPath));
         if (has("hideSecondaryProperties")) loader.setHideSecondaryProperties(!!o.hideSecondaryProperties);
         if (o.reverseDeformations) {
+            if (has("reverseDeformationsPosePath")) {
+                // A missing pose file pops two blocking modal dialogs, so check first.
+                var rdPose = String(o.reverseDeformationsPosePath);
+                if (!new DzFileInfo(rdPose).exists())
+                    return {status: "error", message: "reverseDeformationsPosePath not found: " + rdPose +
+                            " (pass an existing absolute file path, or omit it to use the current scene pose)"};
+            }
             loader.setReverseDeformations(true);
-            if (has("reverseDeformationsPosePath")) loader.setReverseDeformationsPose(String(o.reverseDeformationsPosePath));
-            if (!loader.applyReverseDeformationsPose())
-                return {status: "error", message: "applyReverseDeformationsPose() failed: check the pose path"};
+            if (has("reverseDeformationsPosePath")) loader.setReverseDeformationsPose(rdPose);
+            // Returns a DzError code: 0 means success.
+            var rdErr = loader.applyReverseDeformationsPose();
+            if (rdErr !== 0)
+                return {status: "error", message: "applyReverseDeformationsPose() failed with error code " + rdErr};
         }
         var controlLabel = null;
         if (has("controlPropertyName")) {
