@@ -1347,6 +1347,10 @@ class DazNode(DazElement):
                 ``reverse_deformations_pose_path``, ``control_property_name``,
                 ``control_property_erc_type``, ``property_group_path``, ... (see
                 ``dazpy/_morph_loader.py`` for the full list).
+                ``reverse_deformations_pose_path`` must be an existing absolute
+                file path on the Studio machine (checked before loading, since a
+                missing file pops blocking dialogs); omit it to use the current
+                scene pose.
 
         Raises:
             DazError: If the plugin is missing or the loader reports a problem.
