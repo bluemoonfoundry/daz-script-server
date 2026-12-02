@@ -1788,24 +1788,39 @@ DazScript loop, with bit-identical values.
 | `bones` | no | Bones whose world-space origins are returned per frame |
 | `resolution` | no | `"base"` (default) or `"current"`. `"base"` switches Resolution Level to Base only if the cached mesh isn't already the base cage (rare, about 1 s) |
 | `sceneUpdate` | no | Default `true`. `false` skips the final Scene update (about 130 ms); for back-to-back calls, let only the last one update |
+| `channels` | no | Override channels: `{"bone": "lIndex2", "property": "XRotate"}`, `{"node": "name/label", "property": p}`, `{"morph": "name/label"}` or `{"property": p}` on the figure. Properties and morphs match by name, then label. At most 1000 |
+| `values` | with `channels` | Override sets: one row per set, one number per channel |
 
 Without `indices` or `surfaces`, all vertices are returned. The original frame
 and resolution level are restored afterwards.
+
+**Channel overrides.** With `channels` + `values`, every frame is evaluated
+once per override set, with the set's values written to each channel's own
+(local) value at that frame's time; ERC and limits apply as when set from
+DazScript. Use it to sample poses without a DazScript loop. Before the next
+frame every channel is restored: a key that existed gets its value back, a key
+the override created is deleted, and a keyless channel loses the keys again
+and gets its value back. Frames × sets may not exceed 10000. The payload is
+then version 2 (below); its `mismatches` field counts restores the server
+could not verify and should be 0.
 
 **Response 200** (`application/octet-stream`, little-endian):
 
 ```
 char    magic[4]      "DZGF"
-uint32  version       1
+uint32  version       1 without override sets, 2 with
 uint32  numFrames
-uint32  numVerts      vertices per frame (subset size if a subset was given)
+uint32  numVerts      vertices per evaluation (subset size if a subset was given)
 uint32  numBones
-uint32  flags         bit 0: index section present
-uint32  reserved[2]
+uint32  flags         bit 0: index section present, bit 1: override sets
+uint32  numSets       v2: override sets per frame (v1: 0)
+uint32  mismatches    v2: channel restores that could not be verified (v1: 0)
 int32   frames[numFrames]
 uint32  indices[numVerts]                   only if flags & 1
-float32 verts[numFrames][numVerts][3]
-float32 bones[numFrames][numBones][3]
+v1: float32 verts[numFrames][numVerts][3]
+    float32 bones[numFrames][numBones][3]
+v2: float32 verts[numFrames][numSets][numVerts][3]
+    float32 bones[numFrames][numSets][numBones][3]
 ```
 
 Errors use the usual JSON error body (for example a missing `frames` field, an
@@ -1820,6 +1835,14 @@ with DazClient() as client:
     gf = client.export_geometry_frames([0, 10, 20], bones=["lHand", "rHand"])
     print(gf.frame(10)[0])     # (x, y, z) of vertex 0 at frame 10
     print(gf.bone("lHand"))    # lHand origin for each frame
+
+    # Two poses of the left index finger at frame 0, scene left untouched.
+    gf = client.export_geometry_frames(
+        [0], bones=["lIndex3"],
+        channels=[{"bone": "lIndex2", "property": "XRotate"}],
+        values=[[0], [60]])
+    print(gf.sets[1].bone("lIndex3"))  # fingertip origin with the bend
+    assert gf.restore_mismatches == 0
 ```
 
 ---

@@ -16,7 +16,12 @@
 #include <dzfacegroup.h>
 #include <dzface.h>
 #include <dzintproperty.h>
+#include <dzfloatproperty.h>
+#include <dzmorph.h>
 #include <dzvec3.h>
+
+#include <cmath>
+#include <set>
 
 #include <QtCore/qvariant.h>
 #include <QtCore/qstringlist.h>
@@ -44,6 +49,122 @@ DzSkeleton* findFigure(const QString& nameOrLabel)
 	}
 	return nullptr;
 }
+
+bool isJsonNumber(const QVariant& v)
+{
+	const QVariant::Type t = v.type();
+	return t == QVariant::Int || t == QVariant::UInt || t == QVariant::LongLong
+		|| t == QVariant::ULongLong || t == QVariant::Double;
+}
+
+// Channel spec → float property: {"bone": b, "property": p}, {"node": n,
+// "property": p}, {"morph": m} or {"property": p} on the figure itself.
+// Properties and morphs match by name first, then by label.
+DzFloatProperty* findChannel(DzSkeleton* fig, const QVariantMap& spec, QString& err)
+{
+	if (spec.contains("morph")) {
+		const QString morph = spec.value("morph").toString();
+		if (DzObject* obj = fig->getObject()) {
+			// getValueChannel() exists in both SDKs (SDK 6 adds getValueControl()).
+			if (DzMorph* m = qobject_cast<DzMorph*>(obj->findModifier(morph)))
+				if (m->getValueChannel()) return m->getValueChannel();
+			for (int i = 0; i < obj->getNumModifiers(); ++i) {
+				DzMorph* m = qobject_cast<DzMorph*>(obj->getModifier(i));
+				if (m && m->getValueChannel() && m->getValueChannel()->getLabel() == morph)
+					return m->getValueChannel();
+			}
+		}
+		err = "morph not found: " + morph;
+		return nullptr;
+	}
+	DzElement* owner = fig;
+	if (spec.contains("bone")) {
+		owner = fig->findBone(spec.value("bone").toString());
+		if (!owner) { err = "bone not found: " + spec.value("bone").toString(); return nullptr; }
+	} else if (spec.contains("node")) {
+		const QString name = spec.value("node").toString();
+		DzNode* node = dzScene->findNode(name);
+		if (!node) node = dzScene->findNodeByLabel(name);
+		if (!node) { err = "node not found: " + name; return nullptr; }
+		owner = node;
+	}
+	const QString name = spec.value("property").toString();
+	if (name.isEmpty()) { err = "channel needs \"morph\" or \"property\""; return nullptr; }
+	DzProperty* prop = owner->findProperty(name);
+	if (!prop) prop = owner->findPropertyByLabel(name);
+	DzFloatProperty* fp = qobject_cast<DzFloatProperty*>(prop);
+	if (!fp) err = QString("float property not found: %1 on %2").arg(name, owner->getLabel());
+	return fp;
+}
+
+// Sets channel values at one scene time without leaving a trace, restoring on
+// destruction (also on an early error return): an existing key at that time
+// gets its value back, a key the override created is deleted, a channel with
+// no keys loses the keys again and gets its value back (Studio 6 keys a
+// channel on any setValue()).
+class ChannelOverrides {
+public:
+	// mismatches counts channels whose restore could not be verified (key count
+	// or value differ) — reported in the v2 header so a client notices.
+	ChannelOverrides(const std::vector<DzFloatProperty*>& props, DzTime tm, quint32& mismatches)
+		: m_tm(tm), m_mismatches(mismatches), m_applied(false)
+	{
+		m_state.reserve(props.size());
+		for (DzFloatProperty* p : props) {
+			State s;
+			s.prop     = p;
+			s.numKeys  = p->getNumKeys();
+			int idx    = -1;
+			s.keyAtTm  = s.numKeys > 0 && p->isKey(tm, idx);
+			s.oldValue = s.keyAtTm ? p->getKeyValue(idx) : p->getLocalValue(tm);
+			m_state.push_back(s);
+		}
+	}
+	~ChannelOverrides()
+	{
+		if (!m_applied) return;
+		for (const State& s : m_state) {
+			DzFloatProperty* p = s.prop;
+			int idx = -1;
+			if (s.numKeys == 0) {
+				p->deleteAllKeys();
+				// Studio 4 may have changed the static value instead of keying.
+				if (p->getLocalValue(m_tm) != s.oldValue) {
+					p->setValue((float)s.oldValue);
+					if (p->getNumKeys() > 0) p->deleteAllKeys();
+				}
+			} else if (s.keyAtTm) {
+				if (p->isKey(m_tm, idx)) p->setKeyValue(idx, (float)s.oldValue);
+			} else if (p->isKey(m_tm, idx)) {
+				p->deleteKeys(idx, idx);
+			}
+			if (p->getNumKeys() != s.numKeys || p->getLocalValue(m_tm) != s.oldValue)
+				++m_mismatches;
+		}
+	}
+	void apply(const std::vector<float>& values)
+	{
+		m_applied = true;
+		for (size_t i = 0; i < m_state.size(); ++i) {
+			DzFloatProperty* p = m_state[i].prop;
+			int idx = -1;
+			if (m_state[i].numKeys == 0)  p->setValue(values[i]);
+			else if (p->isKey(m_tm, idx)) p->setKeyValue(idx, values[i]);
+			else                          p->setValue(m_tm, values[i]);
+		}
+	}
+private:
+	struct State {
+		DzFloatProperty* prop;
+		int              numKeys;
+		bool             keyAtTm;
+		double           oldValue;
+	};
+	DzTime             m_tm;
+	quint32&           m_mismatches;
+	bool               m_applied;
+	std::vector<State> m_state;
+};
 
 // Restores frame and resolution level however exportFrames() leaves.
 struct SceneStateGuard {
@@ -108,6 +229,49 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 		bones.push_back(bone);
 	}
 
+	// Override sets: one row of values per set, one value per channel.
+	const QVariantList channelList = body.value("channels").toList();
+	const QVariantList valueRows   = body.value("values").toList();
+	if (channelList.isEmpty() != valueRows.isEmpty())
+		return jsonError(ErrorCode::INVALID_FIELD, "\"channels\" and \"values\" must be given together");
+	if (channelList.size() > GeometryExporter::MAX_CHANNELS)
+		return jsonError(ErrorCode::INVALID_FIELD,
+			QString("too many channels: %1 (max %2)").arg(channelList.size()).arg(GeometryExporter::MAX_CHANNELS));
+	if ((quint64)frames.size() * (quint64)(valueRows.isEmpty() ? 1 : valueRows.size())
+			> (quint64)GeometryExporter::MAX_EVALUATIONS)
+		return jsonError(ErrorCode::INVALID_FIELD,
+			QString("too many evaluations: %1 frames x %2 sets (max %3)")
+				.arg(frames.size()).arg(valueRows.size()).arg(GeometryExporter::MAX_EVALUATIONS));
+	std::vector<DzFloatProperty*> channels;
+	std::set<DzFloatProperty*> seenChannels;
+	for (int i = 0; i < channelList.size(); ++i) {
+		QString err;
+		DzFloatProperty* p = findChannel(fig, channelList[i].toMap(), err);
+		if (!p) return jsonError(ErrorCode::INVALID_FIELD, QString("channels[%1]: %2").arg(i).arg(err));
+		if (!seenChannels.insert(p).second)
+			return jsonError(ErrorCode::INVALID_FIELD, QString("channels[%1]: duplicate channel").arg(i));
+		channels.push_back(p);
+	}
+	std::vector<std::vector<float>> sets;
+	sets.reserve(valueRows.size());
+	for (int r = 0; r < valueRows.size(); ++r) {
+		const QVariantList row = valueRows[r].toList();
+		if (row.size() != (int)channels.size())
+			return jsonError(ErrorCode::INVALID_FIELD,
+				QString("values[%1] has %2 entries, expected %3").arg(r).arg(row.size()).arg(channels.size()));
+		std::vector<float> vals;
+		vals.reserve(row.size());
+		for (const QVariant& v : row) {
+			const double d = v.toDouble();
+			if (!isJsonNumber(v) || !std::isfinite(d))
+				return jsonError(ErrorCode::INVALID_FIELD, QString("values[%1]: not a finite number").arg(r));
+			vals.push_back((float)d);
+		}
+		sets.push_back(vals);
+	}
+	const bool   hasSets       = !sets.empty();
+	const size_t evalsPerFrame = hasSets ? sets.size() : 1;
+
 	// Vertex subset: explicit indices first, then the surfaces' facet vertices,
 	// each vertex once, in first-seen order.
 	DzFacetMesh* baseMesh = qobject_cast<DzFacetMesh*>(shape->getGeometry());
@@ -166,49 +330,61 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 
 	quint32 numVerts = 0;
 	int     frameVerts = 0;
+	quint32 restoreMismatches = 0;
+	const quint64 evals = (quint64)frames.size() * evalsPerFrame;
 	QByteArray vertData, boneData;
 	for (size_t k = 0; k < frames.size(); ++k) {
 		dzScene->setFrame(frames[k]);
+		// Restores this frame's channels before the next setFrame (or on error).
+		ChannelOverrides overrides(channels, dzScene->getTime(), restoreMismatches);
+		for (size_t s = 0; s < evalsPerFrame; ++s) {
+			if (hasSets) overrides.apply(sets[s]);
+			obj->forceCacheUpdate(fig);
+			DzVertexMesh* mesh = obj->getCachedGeom();
+			if (!mesh)
+				return jsonError(ErrorCode::INTERNAL_ERROR, "no cached geometry");
+			const int     n   = mesh->getNumVertices();
+			const DzPnt3* pts = mesh->getVerticesPtr();
+			if (k == 0 && s == 0) {
+				if (resolutionMode == "base" && baseMesh && n != baseVerts)
+					return jsonError(ErrorCode::INTERNAL_ERROR,
+						QString("cached mesh has %1 vertices, base mesh %2").arg(n).arg(baseVerts));
+				if (hasSubset && n < baseVerts)
+					return jsonError(ErrorCode::INTERNAL_ERROR, "cached mesh smaller than base mesh");
+				frameVerts = n;
+				numVerts   = hasSubset ? (quint32)subset.size() : (quint32)n;
+				// Size the whole payload in 64-bit math before allocating anything:
+				// this runs on the main thread, and an oversized request must not
+				// exhaust memory or overflow the int sizes QByteArray takes (W12).
+				const quint64 vertBytes = evals * numVerts * sizeof(DzPnt3);
+				const quint64 boneBytes = evals * bones.size() * 3 * sizeof(DzVec3::m_x);
+				const quint64 total = HEADER_BYTES + (quint64)frames.size() * sizeof(qint32)
+					+ (quint64)subset.size() * sizeof(quint32) + vertBytes + boneBytes;
+				if (total > GeometryExporter::MAX_OUTPUT_BYTES)
+					return jsonError(ErrorCode::INVALID_FIELD,
+						QString("output would be %1 bytes (max %2); request fewer frames, sets or a vertex subset")
+							.arg(total).arg(GeometryExporter::MAX_OUTPUT_BYTES));
+				vertData.reserve((int)vertBytes);
+				boneData.reserve((int)boneBytes);
+			} else if (n != frameVerts) {
+				return jsonError(ErrorCode::INTERNAL_ERROR, "vertex count changed between evaluations");
+			}
+			if (hasSubset) {
+				for (quint32 idx : subset)
+					vertData.append(reinterpret_cast<const char*>(pts[idx]), (int)sizeof(DzPnt3));
+			} else {
+				vertData.append(reinterpret_cast<const char*>(pts), n * (int)sizeof(DzPnt3));
+			}
+			for (DzBone* bone : bones) {
+				const DzVec3 p = bone->getWSPos();
+				append(boneData, p.m_x); append(boneData, p.m_y); append(boneData, p.m_z);
+			}
+		}
+	}
+	if (hasSets) {
+		// The cache still holds the last override set; re-evaluate the restored
+		// state so later readers (and sceneUpdate=false callers) see the scene as it was.
 		obj->forceCacheUpdate(fig);
-		DzVertexMesh* mesh = obj->getCachedGeom();
-		if (!mesh)
-			return jsonError(ErrorCode::INTERNAL_ERROR, "no cached geometry");
-		const int     n   = mesh->getNumVertices();
-		const DzPnt3* pts = mesh->getVerticesPtr();
-		if (k == 0) {
-			if (resolutionMode == "base" && baseMesh && n != baseVerts)
-				return jsonError(ErrorCode::INTERNAL_ERROR,
-					QString("cached mesh has %1 vertices, base mesh %2").arg(n).arg(baseVerts));
-			if (hasSubset && n < baseVerts)
-				return jsonError(ErrorCode::INTERNAL_ERROR, "cached mesh smaller than base mesh");
-			frameVerts = n;
-			numVerts   = hasSubset ? (quint32)subset.size() : (quint32)n;
-			// Size the whole payload in 64-bit math before allocating anything:
-			// this runs on the main thread, and an oversized request must not
-			// exhaust memory or overflow the int sizes QByteArray takes (W12).
-			const quint64 vertBytes = (quint64)frames.size() * numVerts * sizeof(DzPnt3);
-			const quint64 boneBytes = (quint64)frames.size() * bones.size() * 3 * sizeof(DzVec3::m_x);
-			const quint64 total = HEADER_BYTES + (quint64)frames.size() * sizeof(qint32)
-				+ (quint64)subset.size() * sizeof(quint32) + vertBytes + boneBytes;
-			if (total > GeometryExporter::MAX_OUTPUT_BYTES)
-				return jsonError(ErrorCode::INVALID_FIELD,
-					QString("output would be %1 bytes (max %2); request fewer frames or a vertex subset")
-						.arg(total).arg(GeometryExporter::MAX_OUTPUT_BYTES));
-			vertData.reserve((int)vertBytes);
-			boneData.reserve((int)boneBytes);
-		} else if (n != frameVerts) {
-			return jsonError(ErrorCode::INTERNAL_ERROR, "vertex count changed between frames");
-		}
-		if (hasSubset) {
-			for (quint32 idx : subset)
-				vertData.append(reinterpret_cast<const char*>(pts[idx]), (int)sizeof(DzPnt3));
-		} else {
-			vertData.append(reinterpret_cast<const char*>(pts), n * (int)sizeof(DzPnt3));
-		}
-		for (DzBone* bone : bones) {
-			const DzVec3 p = bone->getWSPos();
-			append(boneData, p.m_x); append(boneData, p.m_y); append(boneData, p.m_z);
-		}
 	}
 
 	// ── Assemble payload ─────────────────────────────────────────────────────
@@ -216,13 +392,13 @@ HttpResult GeometryExporter::exportFrames(const QByteArray& jsonBody)
 	out.reserve((int)(HEADER_BYTES + frames.size() * sizeof(qint32) + subset.size() * sizeof(quint32))
 		+ vertData.size() + boneData.size());
 	out.append("DZGF", 4);
-	append(out, (quint32)1);
+	append(out, (quint32)(hasSets ? 2 : 1));
 	append(out, (quint32)frames.size());
 	append(out, numVerts);
 	append(out, (quint32)bones.size());
-	append(out, (quint32)(hasSubset ? 1 : 0));
-	append(out, (quint32)0);
-	append(out, (quint32)0);
+	append(out, (quint32)((hasSubset ? 1 : 0) | (hasSets ? 2 : 0)));
+	append(out, (quint32)(hasSets ? sets.size() : 0));
+	append(out, restoreMismatches);
 	out.append(reinterpret_cast<const char*>(frames.data()), (int)(frames.size() * sizeof(qint32)));
 	if (hasSubset)
 		out.append(reinterpret_cast<const char*>(subset.data()), (int)(subset.size() * sizeof(quint32)));

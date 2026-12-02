@@ -20,13 +20,21 @@ from dazpy import exceptions
 from dazpy_fakes import mock_client
 
 
-def _dzgf(frames, verts, bones, indices=None, version=1, magic=b"DZGF"):
-    """Build a DZGF payload: verts[f][v] / bones[f][b] are (x, y, z) tuples."""
+def _dzgf(frames, verts, bones, indices=None, version=1, magic=b"DZGF",
+          num_sets=0, mismatches=0, flags=None):
+    """Build a DZGF payload: verts[f][v] / bones[f][b] are (x, y, z) tuples.
+
+    With num_sets (v2) the per-frame lists hold num_sets * n points per frame,
+    set-major within the frame (verts[f][s * n_verts + v]).
+    """
     import struct
-    n_verts = len(verts[0]) if verts else 0
-    n_bones = len(bones[0]) if bones else 0
+    evals = num_sets or 1
+    n_verts = len(verts[0]) // evals if verts else 0
+    n_bones = len(bones[0]) // evals if bones else 0
+    if flags is None:
+        flags = (1 if indices is not None else 0) | (2 if num_sets else 0)
     out = struct.pack("<4s7I", magic, version, len(frames), n_verts, n_bones,
-                      1 if indices is not None else 0, 0, 0)
+                      flags, num_sets, mismatches)
     out += struct.pack(f"<{len(frames)}i", *frames)
     if indices is not None:
         out += struct.pack(f"<{len(indices)}I", *indices)
@@ -106,13 +114,66 @@ class TestGeometryFrames(unittest.TestCase):
             "short": good[:10],
             "truncated": good[:-4],
             "magic": _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], magic=b"XXXX"),
-            "version": _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], version=2),
+            "version": _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], version=3),
+            "v2 without sets flag": _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], version=2),
+            "sets flag on v1": _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], flags=2),
+            "v2 with zero sets": _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], version=2, flags=2),
+            "v2 truncated": _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], version=2, num_sets=2),
         }
         for name, data in cases.items():
             with self.subTest(name), self.assertRaises(exceptions.ServerResponseError):
                 parse_geometry_frames(data)
         with self.assertRaises(exceptions.ServerResponseError):
             parse_geometry_frames(good, bone_names=["a", "b"])
+
+    def test_export_with_channel_overrides_parses_v2(self):
+        # 2 frames x 2 sets, 1 vertex, 1 bone; frame-major, then set.
+        verts = [[(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)], [(2.0, 2.0, 2.0), (3.0, 3.0, 3.0)]]
+        bones = [[(10.0, 0.0, 0.0), (11.0, 0.0, 0.0)], [(12.0, 0.0, 0.0), (13.0, 0.0, 0.0)]]
+        client = self._client(_dzgf([0, 10], verts, bones, version=2, num_sets=2))
+        channels = [{"bone": "lIndex2", "property": "XRotate"}, {"morph": "Smile"}]
+        gf = client.export_geometry_frames(
+            [0, 10], bones=["lHand"], channels=channels, values=[[0, 0.5], [45, 1]])
+        call = client._session.post.call_args
+        self.assertEqual(call.kwargs["json"], {
+            "frames": [0, 10], "bones": ["lHand"], "channels": channels,
+            "values": [[0.0, 0.5], [45.0, 1.0]]})
+        self.assertEqual(gf.num_sets, 2)
+        self.assertEqual(gf.num_vertices, 1)
+        self.assertEqual(gf.restore_mismatches, 0)
+        self.assertEqual(gf.vertices, [])
+        self.assertEqual(gf.sets[0].frame(10), [(2.0, 2.0, 2.0)])
+        self.assertEqual(gf.sets[1].frame(0), [(1.0, 1.0, 1.0)])
+        self.assertEqual(gf.sets[1].bone("lHand"), [(11.0, 0.0, 0.0), (13.0, 0.0, 0.0)])
+        with self.assertRaises(ValueError):
+            gf.frame(0)
+
+    def test_parse_v2_reports_restore_mismatches(self):
+        gf = parse_geometry_frames(
+            _dzgf([0], [[(0.0, 0.0, 0.0)]], [[]], version=2, num_sets=1, mismatches=3))
+        self.assertEqual(gf.restore_mismatches, 3)
+        self.assertEqual(gf.num_sets, 1)
+
+    def test_v1_has_no_sets(self):
+        gf = parse_geometry_frames(_dzgf([0, 10], self.VERTS, self.BONES))
+        self.assertIsNone(gf.sets)
+        self.assertEqual(gf.num_sets, 0)
+
+    def test_export_rejects_bad_overrides_without_request(self):
+        client = self._client()
+        good = [{"property": "Scale"}]
+        for kwargs in (
+            {"channels": good},                                     # values missing
+            {"values": [[1.0]]},                                    # channels missing
+            {"channels": [], "values": []},                         # empty
+            {"channels": good, "values": [[1.0, 2.0]]},             # row length
+            {"channels": [{"bone": "lHand"}], "values": [[1.0]]},   # no property
+            {"channels": [{"morph": ""}], "values": [[1.0]]},       # empty name
+            {"channels": ["Scale"], "values": [[1.0]]},             # not a dict
+        ):
+            with self.subTest(kwargs), self.assertRaises(ValueError):
+                client.export_geometry_frames([0], **kwargs)
+        client._session.post.assert_not_called()
 
     def test_lookup_errors(self):
         gf = parse_geometry_frames(_dzgf([0, 10], self.VERTS, self.BONES), ["lHand"])

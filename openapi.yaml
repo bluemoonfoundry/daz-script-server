@@ -1035,12 +1035,24 @@ paths:
         restored afterwards, followed by one Scene update unless
         `sceneUpdate` is false.
 
-        Response layout: `char magic[4]="DZGF"`, `uint32 version=1`,
-        `uint32 numFrames`, `uint32 numVerts`, `uint32 numBones`,
-        `uint32 flags` (bit 0 = index section present), `uint32 reserved[2]`,
-        `int32 frames[numFrames]`, `uint32 indices[numVerts]` (only if
-        `flags & 1`), `float32 verts[numFrames][numVerts][3]`,
-        `float32 bones[numFrames][numBones][3]`.
+        With `channels` + `values`, every frame is evaluated once per override
+        set (the set's values written to the channels' local values at that
+        frame's time), and every channel is restored before the next frame:
+        an existing key gets its value back, a key the override created is
+        deleted, a keyless channel loses the keys again. Frames × sets may not
+        exceed 10000.
+
+        Response layout: `char magic[4]="DZGF"`, `uint32 version` (1 without
+        override sets, 2 with), `uint32 numFrames`, `uint32 numVerts`,
+        `uint32 numBones`, `uint32 flags` (bit 0 = index section present,
+        bit 1 = override sets), `uint32 numSets` (v2; 0 in v1),
+        `uint32 mismatches` (v2: channel restores that could not be verified,
+        should be 0; 0 in v1), `int32 frames[numFrames]`,
+        `uint32 indices[numVerts]` (only if `flags & 1`), then
+        v1: `float32 verts[numFrames][numVerts][3]`,
+        `float32 bones[numFrames][numBones][3]`;
+        v2: `float32 verts[numFrames][numSets][numVerts][3]`,
+        `float32 bones[numFrames][numSets][numBones][3]`.
       operationId: exportGeometryFrames
       security:
         - apiToken: []
@@ -1081,6 +1093,26 @@ paths:
                   type: boolean
                   default: true
                   description: false skips the final Scene update
+                channels:
+                  type: array
+                  maxItems: 1000
+                  description: |
+                    Override channels (requires `values`). Properties and
+                    morphs match by name, then label; `property` alone is a
+                    property on the figure.
+                  items:
+                    type: object
+                    properties:
+                      bone: {type: string, description: Bone of the figure owning `property`}
+                      node: {type: string, description: Scene node name or label owning `property`}
+                      property: {type: string, description: Float property name or label}
+                      morph: {type: string, description: Morph name or label on the figure}
+                values:
+                  type: array
+                  description: Override sets (requires `channels`), one row per set, one number per channel
+                  items:
+                    type: array
+                    items: {type: number}
             example:
               frames: [0, 10, 20]
               bones: [lHand, rHand]

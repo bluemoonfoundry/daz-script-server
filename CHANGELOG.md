@@ -4,6 +4,20 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `POST /geometry/frames` takes channel overrides: `channels` (bone, node or
+  figure float properties, or morphs) plus `values` (one row per override
+  set). Each frame is evaluated once per set, and every channel is restored
+  before the next frame (an existing key gets its value back, a key the
+  override created is deleted, a keyless channel loses the keys again). With
+  overrides the payload is DZGF version 2: `verts[frames][sets][verts][3]`,
+  with the set count and a count of unverified restores in the header.
+  Without them the payload stays version 1. Frames × sets is capped at
+  10000. dazpy (`export_geometry_frames(channels=, values=)`,
+  `GeometryFrames.sets`) and daz-ts (new `exportGeometryFrames()`) support
+  it. Harvested from the BlackByteDE fork (9506cd4). (daz-script-server-3p12)
+
 ### Changed
 
 - A script that has run for 10 s or more on DAZ Studio's main thread now makes

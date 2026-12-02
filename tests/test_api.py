@@ -1985,6 +1985,139 @@ class TestGeometryFrames(unittest.TestCase):
         after = execute(script=iife("return Scene.getFrame();")).json()
         self.assertEqual(after.get("result"), frame, "playhead must be restored")
 
+    def test_channels_without_values_is_400(self):
+        r = requests.post(f"{BASE_URL}/geometry/frames", headers=auth_headers(),
+                          json={"frames": [0], "channels": [{"property": "XRotate"}]}, timeout=10)
+        self.assertEqual(r.status_code, 400, r.text)
+
+    # Channel overrides (3p12): DazScript that snapshots/sets up the channels
+    # under test. args: {bone, child, frame, setup}. Times are ticks. On DS4 an
+    # unanimated channel has one key at 0 (DS6 may have none), so at a frame
+    # other than 0 XRotate and the morph test "keyed, no key at the frame" or
+    # "no keys". With setup, YRotate gets
+    # keys at frame and frame+10 (key at the frame), ZRotate at frame+5 and
+    # frame+15 (keyed, no key at the frame); XRotate and the morph are left
+    # as they are. Returns per-channel {keys: [[t, v]...], value} plus names.
+    _OVERRIDE_STATE = """
+        var a = getArguments()[0];
+        var fig = null;
+        for (var i = 0; i < Scene.getNumSkeletons(); i++) {
+            var s = Scene.getSkeleton(i);
+            if (s && !s.getFollowTarget()) { fig = s; break; }
+        }
+        if (!fig) return null;
+        var bone = null, child = null, bones = fig.getAllBones();
+        if (a.bone) { bone = fig.findBone(a.bone); child = fig.findBone(a.child); }
+        else {
+            for (var b = 0; b < bones.length && !bone; b++) {
+                for (var c = 0; c < bones[b].getNumNodeChildren(); c++) {
+                    var ch = bones[b].getNodeChild(c);
+                    if (ch.inherits("DzBone") && bones[b].getNodeParent() &&
+                        bones[b].getNodeParent().inherits("DzBone")) {
+                        bone = bones[b]; child = ch; break;
+                    }
+                }
+            }
+        }
+        var morph = null, obj = fig.getObject();
+        for (var m = 0; obj && m < obj.getNumModifiers() && !morph; m++) {
+            var mod = obj.getModifier(m);
+            if (mod.inherits("DzMorph") && mod.getValueChannel()) morph = mod;
+        }
+        // DzTime only converts through arithmetic (Number()/JSON give 0/{} on DS4).
+        var step = Scene.getTimeStep() * 1, tm = a.frame * step;
+        var props = {x: bone.getXRotControl(), y: bone.getYRotControl(),
+                     z: bone.getZRotControl()};
+        if (morph) props.m = morph.getValueChannel();
+        if (a.setup) {
+            props.y.setValue(tm, 7); props.y.setValue(tm + 10 * step, 9);
+            props.z.setValue(tm + 5 * step, 3); props.z.setValue(tm + 15 * step, 4);
+        }
+        var out = {bone: bone.getName(), child: child.getName(),
+                   morph: morph ? morph.getName() : null, channels: {}};
+        for (var k in props) {
+            if (!props.hasOwnProperty(k)) continue;
+            var p = props[k], keys = [];
+            for (var n = 0; n < p.getNumKeys(); n++)
+                keys.push([p.getKeyTime(n) * 1, p.getKeyValue(n)]);  // DzTime -> ticks
+            out.channels[k] = {keys: keys, value: p.getLocalValue(tm)};
+        }
+        return out;
+    """
+
+    # Puts a channel's keys back from a snapshot taken before setup.
+    _OVERRIDE_RESTORE = """
+        var a = getArguments()[0];
+        var fig = null;
+        for (var i = 0; i < Scene.getNumSkeletons(); i++) {
+            var s = Scene.getSkeleton(i);
+            if (s && !s.getFollowTarget()) { fig = s; break; }
+        }
+        var bone = fig.findBone(a.bone);
+        var props = {y: bone.getYRotControl(), z: bone.getZRotControl()};
+        for (var k in props) {
+            if (!props.hasOwnProperty(k)) continue;
+            var p = props[k], snap = a.snap[k];
+            p.deleteAllKeys();
+            if (snap.keys.length == 0) {
+                if (p.getLocalValue() != snap.value) p.setValue(snap.value);
+                if (p.getNumKeys() > 0) p.deleteAllKeys();
+            }
+            for (var n = 0; n < snap.keys.length; n++)
+                p.setValue(snap.keys[n][0], snap.keys[n][1]);
+        }
+        return true;
+    """
+
+    def test_channel_overrides_restore_scene(self):
+        """Every channel state comes back unchanged; sets produce distinct poses."""
+        import struct
+        state = execute(script=iife(
+            "return {frame: Scene.getFrame(), figures: Scene.getNumSkeletons()};")).json()
+        self.assertTrue(state.get("success"), state)
+        if state["result"]["figures"] == 0:
+            self.skipTest("needs a figure in the scene")
+        # Away from the playhead and from frame 0, where unanimated DS4
+        # channels carry their single key.
+        frame = state["result"]["frame"] + 3
+
+        def run(script, args):
+            resp = execute(script=iife(script), args=args).json()
+            self.assertTrue(resp.get("success"), resp)
+            return resp["result"]
+
+        original = run(self._OVERRIDE_STATE, {"frame": frame, "setup": False})
+        self.assertIsNotNone(original)
+        names = {"bone": original["bone"], "child": original["child"]}
+        try:
+            before = run(self._OVERRIDE_STATE, dict(names, frame=frame, setup=True))
+            channels = [{"bone": names["bone"], "property": p}
+                        for p in ("XRotate", "YRotate", "ZRotate")]
+            sets = [[0, 0, 0], [40, 20, 10]]
+            if before["morph"]:
+                channels.append({"morph": before["morph"]})
+                sets = [row + [v] for row, v in zip(sets, (0, 1))]
+            r = requests.post(f"{BASE_URL}/geometry/frames", headers=auth_headers(), json={
+                "frames": [frame], "bones": [names["child"]],
+                "channels": channels, "values": sets}, timeout=120)
+            self.assertEqual(r.status_code, 200, r.text[:300])
+            magic, version, n_frames, n_verts, n_bones, flags, n_sets, mismatches = \
+                struct.unpack_from("<4s7I", r.content, 0)
+            self.assertEqual((magic, version, n_sets, flags & 2), (b"DZGF", 2, 2, 2))
+            self.assertEqual(mismatches, 0, "server reported unverified restores")
+            bone_off = len(r.content) - 12 * n_sets * n_bones
+            b0 = struct.unpack_from("<3f", r.content, bone_off)
+            b1 = struct.unpack_from("<3f", r.content, bone_off + 12)
+            self.assertNotEqual(b0, b1, "override sets must pose the child bone differently")
+
+            after = run(self._OVERRIDE_STATE, dict(names, frame=frame, setup=False))
+            self.assertEqual(after["channels"], before["channels"],
+                             "channel keys and values must be restored")
+        finally:
+            run(self._OVERRIDE_RESTORE, dict(names, snap=original["channels"]))
+        final = run(self._OVERRIDE_STATE, dict(names, frame=frame, setup=False))
+        self.assertEqual(final["channels"], original["channels"], "test cleanup must restore the scene")
+
 
 # ─── Render batch ────────────────────────────────────────────────────────────
 

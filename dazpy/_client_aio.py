@@ -269,6 +269,8 @@ class AsyncDazClient(_BaseClient):
         bones=None,
         resolution: str = "base",
         scene_update: bool = True,
+        channels=None,
+        values=None,
         timeout: float | None = None,
     ) -> GeometryFrames:
         """Export deformed figure vertices and bone origins for several frames.
@@ -276,7 +278,8 @@ class AsyncDazClient(_BaseClient):
         See :meth:`dazpy.DazClient.export_geometry_frames`.
         """
         payload = geometry_frames_payload(
-            frames, node, indices, surfaces, bones, resolution, scene_update)
+            frames, node, indices, surfaces, bones, resolution, scene_update,
+            channels, values)
         resp = await self._post("/geometry/frames", payload, timeout=timeout)
         _raise_for_error(resp)
         return parse_geometry_frames(resp.content, payload.get("bones", []))

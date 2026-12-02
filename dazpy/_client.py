@@ -424,6 +424,8 @@ class DazClient(_BaseClient):
         bones=None,
         resolution: str = "base",
         scene_update: bool = True,
+        channels=None,
+        values=None,
         timeout: float | None = None,
     ) -> GeometryFrames:
         """Export the deformed figure mesh and bone origins for several frames.
@@ -441,6 +443,14 @@ class DazClient(_BaseClient):
             resolution: ``"base"`` (base cage, default) or ``"current"``.
             scene_update: ``False`` skips the final Scene update (about
                 130 ms). For back-to-back calls, let only the last update.
+            channels: Override channels, each ``{"bone": b, "property": p}``,
+                ``{"node": n, "property": p}``, ``{"morph": m}`` or
+                ``{"property": p}`` (on the figure). Requires *values*.
+            values: Override sets, one row per set with one number per
+                channel. Each frame is evaluated once per set and every
+                channel is restored afterwards; the result is then per set
+                (``result.sets[i]``), and ``result.restore_mismatches``
+                should be 0.
             timeout: HTTP timeout for this call; defaults to the client's.
                 Raise it for long frame lists on heavy figures.
 
@@ -448,7 +458,8 @@ class DazClient(_BaseClient):
             A :class:`~dazpy.GeometryFrames`.
         """
         payload = geometry_frames_payload(
-            frames, node, indices, surfaces, bones, resolution, scene_update)
+            frames, node, indices, surfaces, bones, resolution, scene_update,
+            channels, values)
         resp = self._post("/geometry/frames", payload, timeout=timeout)
         _raise_for_error(resp)
         return parse_geometry_frames(resp.content, payload.get("bones", []))
