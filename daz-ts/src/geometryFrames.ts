@@ -38,6 +38,11 @@ export interface GeometryFramesOptions {
    * result is then per set (`result.sets[i]`).
    */
   values?: number[][];
+  /**
+   * `false` returns bone origins only and skips the mesh deformation, for
+   * pure bone IK. Needs `bones`; not with `indices`/`surfaces`. Default `true`.
+   */
+  vertices?: boolean;
   /** HTTP timeout for this call in ms; defaults to the client's. */
   timeoutMs?: number;
 }
@@ -91,6 +96,13 @@ export function buildGeometryFramesPayload(frames: number[], opts: GeometryFrame
   if (opts.bones !== undefined) payload.bones = [...opts.bones];
   if (resolution !== "base") payload.resolution = resolution;
   if (opts.sceneUpdate === false) payload.sceneUpdate = false;
+  if (opts.vertices === false) {
+    if (!opts.bones || opts.bones.length === 0) throw new Error("vertices: false needs bones");
+    if (opts.indices !== undefined || opts.surfaces !== undefined) {
+      throw new Error("indices/surfaces need vertices: true");
+    }
+    payload.vertices = false;
+  }
   if ((opts.channels === undefined) !== (opts.values === undefined)) {
     throw new Error("channels and values must be given together");
   }

@@ -17,6 +17,13 @@ All notable changes to DazScript Server are documented here.
   10000. dazpy (`export_geometry_frames(channels=, values=)`,
   `GeometryFrames.sets`) and daz-ts (new `exportGeometryFrames()`) support
   it. Harvested from the BlackByteDE fork (9506cd4). (daz-script-server-3p12)
+- `POST /geometry/frames` takes `"vertices": false` to return bone origins
+  only. It skips the mesh deformation, so pure bone IK pays only for the bone
+  positions. `numVerts` is 0 and the DZGF layout is unchanged; it needs
+  `bones` and can't be combined with `indices`/`surfaces`. dazpy
+  (`export_geometry_frames(vertices=False)`) and daz-ts (`vertices: false`)
+  support it. Harvested from the BlackByteDE fork (319b515).
+  (daz-script-server-3p13)
 
 ### Changed
 

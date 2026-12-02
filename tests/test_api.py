@@ -2118,6 +2118,76 @@ class TestGeometryFrames(unittest.TestCase):
         final = run(self._OVERRIDE_STATE, dict(names, frame=frame, setup=False))
         self.assertEqual(final["channels"], original["channels"], "test cleanup must restore the scene")
 
+    # ── "vertices": false (3p13) ──
+
+    def test_vertices_false_bad_requests_are_400(self):
+        for body in ({"frames": [0], "vertices": False},
+                     {"frames": [0], "vertices": False, "bones": ["hip"], "indices": [0]},
+                     {"frames": [0], "vertices": "no", "bones": ["hip"]}):
+            with self.subTest(body):
+                r = requests.post(f"{BASE_URL}/geometry/frames", headers=auth_headers(),
+                                  json=body, timeout=10)
+                self.assertEqual(r.status_code, 400, r.text)
+
+    def _figure_bones(self):
+        """(frame, [bone names]) of the first figure, or skip without one."""
+        resp = execute(script=iife("""
+            var fig = null;
+            for (var i = 0; i < Scene.getNumSkeletons(); i++) {
+                var s = Scene.getSkeleton(i);
+                if (s && !s.getFollowTarget()) { fig = s; break; }
+            }
+            if (!fig) return null;
+            var names = [], bones = fig.getAllBones();
+            for (var b = 0; b < bones.length && names.length < 6; b++) names.push(bones[b].getName());
+            return {frame: Scene.getFrame(), bones: names};
+        """)).json()
+        self.assertTrue(resp.get("success"), resp)
+        if not resp["result"]:
+            self.skipTest("needs a figure in the scene")
+        return resp["result"]["frame"], resp["result"]["bones"]
+
+    @staticmethod
+    def _bone_section(content):
+        import struct
+        magic, version, n_frames, n_verts, n_bones, flags, n_sets, _ = \
+            struct.unpack_from("<4s7I", content, 0)
+        n = n_frames * max(n_sets, 1) * n_bones * 3
+        return (version, n_verts), struct.unpack_from(f"<{n}f", content, len(content) - 4 * n)
+
+    def test_vertices_false_matches_bone_origins(self):
+        """Bones-only returns numVerts=0 and the same bone origins, v1 and v2, faster."""
+        import time
+        frame, bones = self._figure_bones()
+        frames = [frame + i for i in range(20)]
+        base = {"frames": frames, "bones": bones, "sceneUpdate": False}
+        variants = {"v1": {}, "v2": {"channels": [{"bone": bones[-1], "property": "XRotate"}],
+                                     "values": [[0], [30]]}}
+        timings = {}
+        for name, extra in variants.items():
+            with self.subTest(name):
+                results = {}
+                for verts in (True, False):
+                    t0 = time.perf_counter()
+                    r = requests.post(f"{BASE_URL}/geometry/frames", headers=auth_headers(),
+                                      json=dict(base, vertices=verts, **extra), timeout=300)
+                    timings[(name, verts)] = time.perf_counter() - t0
+                    self.assertEqual(r.status_code, 200, r.text[:300])
+                    self.assertEqual(r.content[:4], b"DZGF")
+                    results[verts] = self._bone_section(r.content)
+                (ver_t, nv_t), bones_t = results[True]
+                (ver_f, nv_f), bones_f = results[False]
+                self.assertEqual(ver_t, ver_f)
+                self.assertGreater(nv_t, 0)
+                self.assertEqual(nv_f, 0)
+                for a, b in zip(bones_t, bones_f):
+                    self.assertAlmostEqual(a, b, places=4)
+        # The last calls skipped the Scene update; leave the scene refreshed.
+        execute(script=iife("Scene.update(); return true;"))
+        print(f"\n  geometry/frames timings (s): {timings}")
+        self.assertLess(timings[("v1", False)], timings[("v1", True)],
+                        "bones-only must be faster than a full mesh read")
+
 
 # ─── Render batch ────────────────────────────────────────────────────────────
 

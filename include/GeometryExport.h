@@ -28,6 +28,10 @@
 //                                        properties match name, then label
 //     "values":     [[number, ...], ...] required with channels: one override
 //                                        set per row, one value per channel
+//     "vertices":   true                 optional; false returns bone origins
+//                                        only (numVerts = 0, needs "bones",
+//                                        no indices/surfaces) and skips the
+//                                        mesh deformation, for pure bone IK
 //   }
 //   Without indices/surfaces all vertices are returned.
 //
@@ -64,6 +68,8 @@
 // whole scene; the original frame and resolution level are restored afterwards
 // followed by one Scene update (unless sceneUpdate is false). Channel overrides
 // (harvested from the BlackByteDE fork, 9506cd4) are restored per frame.
+// "vertices": false (fork 319b515) skips forceCacheUpdate and the mesh read;
+// the layout is unchanged, the vertex sections are just empty.
 
 #include <QtCore/qobject.h>
 #include <QtCore/qbytearray.h>

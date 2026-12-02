@@ -83,6 +83,20 @@ describe("DazClient.exportGeometryFrames", () => {
     expect(gf.restoreMismatches).toBe(0);
   });
 
+  it("sends vertices: false and parses a bones-only payload", async () => {
+    const body = dzgf([0, 10], [[], []], [[[10, 20, 30]], [[11, 21, 31]]]);
+    const fetchMock = vi.fn().mockResolvedValue(binaryResponse(body));
+    vi.stubGlobal("fetch", fetchMock);
+    const gf = await new DazClient({ token: "" }).exportGeometryFrames([0, 10], { bones: ["lHand"], vertices: false });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      frames: [0, 10],
+      bones: ["lHand"],
+      vertices: false,
+    });
+    expect(gf.vertices).toEqual([[], []]);
+    expect(gf.bones[1]).toEqual([[11, 21, 31]]);
+  });
+
   it("throws DazError with the server message on HTTP 400", async () => {
     const err = { success: false, error_code: "INVALID_FIELD", error: "Invalid field", detail: "channels[0]: morph not found: X", retryable: false };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(err, 400)));
@@ -95,7 +109,7 @@ describe("DazClient.exportGeometryFrames", () => {
 });
 
 describe("buildGeometryFramesPayload", () => {
-  it("rejects bad override arguments", () => {
+  it("rejects bad override and vertices arguments", () => {
     const good = [{ property: "Scale" }];
     const bad = [
       { channels: good },
@@ -105,6 +119,10 @@ describe("buildGeometryFramesPayload", () => {
       { channels: good, values: [[Number.NaN]] },
       { channels: [{ bone: "lHand" }], values: [[1]] },
       { channels: [{ morph: "" }], values: [[1]] },
+      { vertices: false },
+      { vertices: false, bones: [] },
+      { vertices: false, bones: ["lHand"], indices: [0] },
+      { vertices: false, bones: ["lHand"], surfaces: ["Face"] },
     ];
     for (const opts of bad) {
       expect(() => buildGeometryFramesPayload([0], opts as never)).toThrow();

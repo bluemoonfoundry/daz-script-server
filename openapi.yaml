@@ -1042,6 +1042,11 @@ paths:
         deleted, a keyless channel loses the keys again. Frames × sets may not
         exceed 10000.
 
+        With `vertices: false` only the bone origins are returned: the mesh
+        is not deformed or read (`numVerts` is 0, the vertex sections are
+        empty), which is much faster for pure bone IK. Requires `bones`;
+        not allowed with `indices`/`surfaces`.
+
         Response layout: `char magic[4]="DZGF"`, `uint32 version` (1 without
         override sets, 2 with), `uint32 numFrames`, `uint32 numVerts`,
         `uint32 numBones`, `uint32 flags` (bit 0 = index section present,
@@ -1093,6 +1098,13 @@ paths:
                   type: boolean
                   default: true
                   description: false skips the final Scene update
+                vertices:
+                  type: boolean
+                  default: true
+                  description: |
+                    false returns bone origins only (numVerts = 0) and skips
+                    the mesh deformation. Requires `bones`; not allowed with
+                    `indices` or `surfaces`.
                 channels:
                   type: array
                   maxItems: 1000
