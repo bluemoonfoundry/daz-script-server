@@ -728,6 +728,10 @@ export class DazScene {
    * Run `fn` with all its changes grouped into a single undo step labeled
    * `label` (see {@link withUndo}). TS equivalent of dazpy's
    * `with scene.undo(label): ...` context manager.
+   *
+   * Changes inside `fn` are queued and sent as one script when `fn`
+   * returns, so their results are not available until then. See
+   * {@link UndoGroup} for details.
    */
   async undo<T>(label: string, fn: () => Promise<T>): Promise<T> {
     return withUndo(this.client, label, fn);

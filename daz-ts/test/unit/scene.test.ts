@@ -791,25 +791,31 @@ describe("DazScene I/O, playback, undo, dForce", () => {
     expect(scriptOf(fetchMock)).toBe(iife("Scene.setFrame(24);"));
   });
 
-  it("undo() delegates to withUndo, committing on success", async () => {
-    const fetchMock = stubSeq(null, null);
+  it("undo() delegates to withUndo: fn's changes go out as one UndoStack hold", async () => {
+    const fetchMock = stubSeq([null]);
     const scene = new DazScene(new DazClient({ token: "" }));
-    const result = await scene.undo("Move figure", async () => "done");
+    const result = await scene.undo("Move figure", async () => {
+      await scene.setFrame(24);
+      return "done";
+    });
     expect(result).toBe("done");
-    expect(scriptOf(fetchMock, 0)).toBe(iife("beginUndo();"));
-    expect(scriptOf(fetchMock, 1)).toBe(iife('acceptUndo("Move figure");'));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const script = scriptOf(fetchMock);
+    expect(script).toContain("UndoStack.beginHold();");
+    expect(script).toContain(JSON.stringify(iife("Scene.setFrame(24);")));
+    expect(script).toContain('UndoStack.accept("Move figure");');
   });
 
-  it("undo() cancels and rethrows when fn throws", async () => {
-    const fetchMock = stubSeq(null, null);
+  it("undo() sends nothing and rethrows when fn throws", async () => {
+    const fetchMock = stubSeq();
     const scene = new DazScene(new DazClient({ token: "" }));
     await expect(
       scene.undo("x", async () => {
+        await scene.setFrame(24);
         throw new Error("boom");
       }),
     ).rejects.toThrow("boom");
-    expect(scriptOf(fetchMock, 0)).toBe(iife("beginUndo();"));
-    expect(scriptOf(fetchMock, 1)).toBe(iife("cancelUndo();"));
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   function dforceJob(result: unknown) {

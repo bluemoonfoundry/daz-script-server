@@ -51,6 +51,18 @@ All notable changes to DazScript Server are documented here.
   DzScriptServerPane::updateActiveRequestsLabel()` twice: both update methods
   were plain members that HTTP workers tried to queue by name. (dyh1)
 
+- dazpy `UndoGroup` / `DazScene.undo()` and daz-ts `UndoGroup` /
+  `withUndo()` / `DazScene.undo()` recorded no undo step. They sent
+  `beginUndo()` and `acceptUndo()` as separate requests: DAZ Studio 4 drops a
+  group left open when a script ends, and on Studio 6 the global
+  `beginUndo()`/`acceptUndo()` record nothing even inside one script. A
+  following `undo_last()` undid the step before the group. Both SDKs now
+  queue the `execute()` calls made inside the group and send them as one
+  script wrapped in `UndoStack.beginHold()` … `UndoStack.accept(label)`, so
+  results read inside the group stay empty until it ends. If a queued script
+  throws, `UndoStack.cancel()` reverts the earlier changes and no step is
+  recorded. (dj0n, n4yp)
+
 ### Added
 
 - `/status` and `/health` report `script_running_ms`: how long the current
