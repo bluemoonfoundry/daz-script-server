@@ -242,8 +242,10 @@ accessor, since accessors can't be `async`.
   factories, selection, bulk scene snapshots (`overview()`,
   `sceneSnapshot()`, `allNodeTransforms()`, `nodeTree()`,
   `nodeHierarchy()`), scene I/O (`load()`, `save()`, `exportFbx()`,
-  `exportObj()`), playback/frame range, dForce simulation, and
-  `undo()`/`UndoGroup` integration.
+  `exportObj()`), playback/frame range, dForce simulation,
+  `undo()`/`UndoGroup` integration, and the global undo stack
+  (`undoStatus()`, `undoLast(steps)` / `redoLast(steps)` returning the
+  captions stepped over).
 - `DazSkeleton` — figure proxy: bones, pose/morph values, bone-rotation
   bake, IK-free pose evaluation.
 - `DazBone` — a single skeleton bone (rotation, local/world position).

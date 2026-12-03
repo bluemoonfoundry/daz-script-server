@@ -132,4 +132,3 @@ UndoStatus
 ----------
 
 .. autoclass:: dazpy.UndoStatus
-   :members:

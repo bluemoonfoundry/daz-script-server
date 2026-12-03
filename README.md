@@ -506,6 +506,15 @@ print(skin.is_smoothing_on())
 
 # Generic property fallback
 skin.set_property("Glossy Reflectivity", 0.3)
+
+# Every property in one call; `map` is a texture bound to a color/numeric channel
+for p in skin.property_values():
+    print(p.label, p.type, p.value, p.map)
+
+# Copy one surface onto another, maps included, as one "Copy Material" undo step
+result = node.find_material("Arms").copy_from(skin)
+copied, skipped = result
+print(result.maps_copied, result.maps_not_cleared)
 ```
 
 ---
@@ -655,6 +664,19 @@ with scene.undo("Apply pose"):
     figure.find_bone("lShldrBend").set_local_rotation(0, 0, -60)
     figure.find_bone("rShldrBend").set_local_rotation(0, 0,  60)
     figure.find_modifier("PHMSmileOpen").set_value(0.5)
+```
+
+Scripted changes made outside an undo group may record no undo step at
+all, so group anything you may want to undo. Inside the block, `execute()`
+results stay empty until it ends (see `UndoGroup`).
+
+#### Undo and Redo
+
+```python
+status = scene.undo_status()       # UndoStatus: can_undo/can_redo, captions, step counts
+if status.undo_caption == "Apply pose":
+    scene.undo_last()              # ['Apply pose'], the captions stepped over
+scene.redo_last(steps=2)           # stops early when the stack runs out
 ```
 
 #### Batch Execution
@@ -995,8 +1017,14 @@ All endpoints except `/status`, `/health`, and `/metrics` require authentication
 | `400` | Bad Request (malformed JSON, invalid parameters) |
 | `401` | Unauthorized (missing or invalid token) |
 | `403` | Forbidden (IP not whitelisted) |
+| `404` | Not Found (unknown script, request, route or artifact) |
+| `409` | Conflict (`Idempotency-Key` still in flight) |
+| `410` | Gone (declared artifact file deleted) |
 | `413` | Payload Too Large (request body exceeds limit) |
+| `422` | Unprocessable (`Idempotency-Key` reused with a different body) |
+| `423` | Locked (`MODAL_BLOCKED`: Studio shows a modal dialog waiting for input) |
 | `429` | Too Many Requests (concurrent or rate limit exceeded) |
+| `503` | Service Unavailable (`STUDIO_BUSY`: main thread busy, or job queue full) |
 
 ---
 
@@ -1024,13 +1052,24 @@ All endpoints except `/status`, `/health`, and `/metrics` require authentication
 ```json
 {
   "status": "ok",
-  "version": "2.0.0",
+  "version": "2.19.0",
   "running": true,
   "auth_enabled": true,
-  "active_requests": 2,
-  "uptime_seconds": 3600
+  "active_requests": 0,
+  "uptime_seconds": 3600,
+  "server_instance_id": "srv-bed6d08ff115f4b6",
+  "scene_revision": 666,
+  "script_running_ms": null,
+  "main_thread_state": "ready",
+  "main_thread_stall_ms": 95,
+  "modal": null
 }
 ```
+
+`main_thread_state` is `ready`, `busy` (a script is running or the main
+thread missed its heartbeat), or `modal_blocked` (a dialog is waiting for
+input; `modal` then gives its class and how long it has been open).
+`script_running_ms` is how long the current main-thread script has run.
 
 ---
 
