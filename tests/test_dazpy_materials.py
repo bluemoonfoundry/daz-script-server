@@ -96,12 +96,43 @@ class TestMaterialTools(unittest.TestCase):
 
     def test_copy_from(self):
         from dazpy._material import DazMaterial
-        mat, client = self._material({"copied": 40, "skipped": 2})
+        mat, client = self._material({"copied": 40, "skipped": 2, "maps_copied": 3,
+                                      "maps_not_cleared": ["Normal Map"]})
         src = DazMaterial(client, "SRC")
-        self.assertEqual(mat.copy_from(src), (40, 2))
+        result = mat.copy_from(src)
+        self.assertEqual(result, (40, 2))
+        copied, skipped = result  # still unpacks like the old tuple
+        self.assertEqual((copied, skipped, result.copied, result.skipped), (40, 2, 40, 2))
+        self.assertEqual((result.maps_copied, result.maps_not_cleared), (3, ["Normal Map"]))
+        self.assertIn("maps_copied=3", repr(result))
         script = client.execute.call_args[0][0]
         self.assertIn("var _src = SRC", script)
         self.assertIn("var _dst = MAT", script)
+
+    def test_copy_from_copies_maps_as_textures_never_paths_or_clears(self):
+        from dazpy._material import DazMaterial
+        mat, client = self._material({"copied": 1, "skipped": 0})  # older-shape reply
+        result = mat.copy_from(DazMaterial(client, "SRC"))
+        self.assertEqual((result.maps_copied, result.maps_not_cleared), (0, []))
+        script = client.execute.call_args[0][0]
+        self.assertIn("dp.setMap(sm)", script)       # the DzTexture, no file lookup
+        self.assertNotIn("getFilename", script)
+        self.assertNotIn("setMap(null", script)      # a map write can open a modal
+        self.assertNotIn('setMap("', script)
+
+    def test_property_values_reports_channel_maps(self):
+        mat, client = self._material([
+            {"name": "Diffuse Color", "label": "Base Color", "type": "color",
+             "value": "#ffffff", "map": "C:/tex/skin_d.jpg"},
+            {"name": "Glossy Roughness", "label": "Roughness", "type": "numeric",
+             "value": 0.5, "map": None},
+            {"name": "Old", "label": "Old", "type": "numeric", "value": 1},  # no map key
+        ])
+        props = mat.property_values()
+        self.assertEqual([p.map for p in props], ["C:/tex/skin_d.jpg", None, None])
+        script = client.execute.call_args[0][0]
+        self.assertIn("getMapValue", script)
+        self.assertIn('e.type !== "image"', script)
 
 
 class TestSurfacePreset(unittest.TestCase):

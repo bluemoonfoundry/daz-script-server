@@ -40,7 +40,7 @@ from ._skeleton import BoneAim, DazSkeleton, LookAtResult
 from ._bone import DazBone
 from ._camera import DazCamera
 from ._light import DazLight
-from ._material import DazMaterial, MaterialInfo, MaterialProperty, MaterialPropertyWrite
+from ._material import DazMaterial, MaterialCopyResult, MaterialInfo, MaterialProperty, MaterialPropertyWrite
 from ._modifier import DazModifier
 from ._morph import DazMorph
 from ._dforce import DazDForce
@@ -197,6 +197,7 @@ __all__ = [
     "MorphInfo",
     "NumericPropertyWrite",
     "MaterialInfo",
+    "MaterialCopyResult",
     "MaterialProperty",
     "MaterialPropertyWrite",
     "ViewportCamera",

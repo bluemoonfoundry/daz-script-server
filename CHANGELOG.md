@@ -32,6 +32,15 @@ All notable changes to DazScript Server are documented here.
   returned `None`). daz-ts has the same: `undoStatus()`,
   `undoLast(steps)` / `redoLast(steps)` returning `string[]`.
   (daz-script-server-8pwm)
+- dazpy `DazMaterial.property_values()` reports a texture map on numeric and
+  color channels (Diffuse Color, Glossy Roughness, ...) in a new
+  `MaterialProperty.map` field; before, only image properties showed a map,
+  so a textured channel looked flat. `copy_from()` now copies those maps
+  too, passing the source's loaded texture so no file is looked up. It
+  returns a `MaterialCopyResult`, which still unpacks as `(copied, skipped)`
+  and adds `maps_copied` and `maps_not_cleared` (channels here that kept a
+  map the source doesn't have; maps are never cleared, since a map write can
+  open a modal). From the BlackByteDE fork (44dd7ea). (daz-script-server-t1ft)
 
 ### Changed
 
