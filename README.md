@@ -196,7 +196,8 @@ requests fail with 503 `STUDIO_BUSY`. `/health` reports
   (`channels` + `values`, one row per override set) and `"vertices": false`
   for bone origins only. dazpy and daz-ts support both.
 - **Material maps:** `property_values()` reports texture maps on color and
-  numeric channels (`MaterialProperty.map`), and `copy_from()` copies them.
+  numeric channels (`MaterialProperty.map`), and `copy_from()` copies them
+  as one undoable "Copy Material" step.
 - **Fixes:** `/scene/save-copy` no longer overwrites the scene's own file;
   `/render` and `/render/batch` return 400 for an unknown camera instead of
   rendering from the current one; `load_morph` no longer reports successful

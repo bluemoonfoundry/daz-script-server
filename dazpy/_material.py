@@ -44,6 +44,10 @@ class MaterialProperty:
     map: str | None = None
 
 
+# Undo caption of the step :meth:`DazMaterial.copy_from` records.
+COPY_MATERIAL_UNDO_LABEL = "Copy Material"
+
+
 class MaterialCopyResult(tuple):
     """Result of :meth:`DazMaterial.copy_from`.
 
@@ -344,6 +348,11 @@ class DazMaterial(DazElement):
     def copy_from(self, source: DazMaterial) -> MaterialCopyResult:
         """Copy every property value from *source* onto matching properties here.
 
+        The copy is one undo step, labeled ``"Copy Material"``, so Edit >
+        Undo (or :meth:`DazScene.undo_last`) reverts all of it. Inside an
+        :class:`~dazpy.UndoGroup` it can't be used: its result is only
+        known once the group ends, and this method needs it straight away.
+
         Properties are matched by internal name. Texture maps on numeric and
         color channels are copied too, by handing over the source's loaded
         texture (no file lookup, so a missing file can't open a dialog). A
@@ -365,6 +374,10 @@ class DazMaterial(DazElement):
             var _dst = {self._locator};
             if (!_src || !_dst) return null;
             var copied = 0, skipped = 0, mapsCopied = 0, notCleared = [];
+            // One undo step: outside a hold, script property writes record
+            // nothing, so Edit > Undo could not revert the copy.
+            UndoStack.beginHold();
+            try {{
             for (var i = 0; i < _src.getNumProperties(); i++) {{
                 var sp = _src.getProperty(i);
                 if (!sp) continue;
@@ -383,6 +396,9 @@ class DazMaterial(DazElement):
                     }}
                 }} catch (e) {{}}
             }}
+            }} catch (e) {{ UndoStack.cancel(); throw e; }}
+            if (copied || mapsCopied) UndoStack.accept({ScriptBuilder.to_js(COPY_MATERIAL_UNDO_LABEL)});
+            else UndoStack.cancel();
             return {{copied: copied, skipped: skipped, maps_copied: mapsCopied, maps_not_cleared: notCleared}};
         """)
         raw = self._client.execute(script).value

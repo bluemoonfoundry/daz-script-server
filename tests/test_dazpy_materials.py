@@ -120,6 +120,18 @@ class TestMaterialTools(unittest.TestCase):
         self.assertNotIn("setMap(null", script)      # a map write can open a modal
         self.assertNotIn('setMap("', script)
 
+    def test_copy_from_is_one_undo_step(self):
+        from dazpy._material import COPY_MATERIAL_UNDO_LABEL, DazMaterial
+        mat, client = self._material({"copied": 1, "skipped": 0})
+        mat.copy_from(DazMaterial(client, "SRC"))
+        script = client.execute.call_args[0][0]
+        hold = script.index("UndoStack.beginHold();")
+        self.assertLess(script.index("var _dst = MAT"), hold)  # missing material: no hold opened
+        self.assertLess(hold, script.index("dp.setValue("))
+        self.assertIn("catch (e) { UndoStack.cancel(); throw e; }", script)
+        self.assertIn(f'UndoStack.accept("{COPY_MATERIAL_UNDO_LABEL}");', script)
+        self.assertIn("else UndoStack.cancel();", script)  # nothing copied: no empty step
+
     def test_property_values_reports_channel_maps(self):
         mat, client = self._material([
             {"name": "Diffuse Color", "label": "Base Color", "type": "color",

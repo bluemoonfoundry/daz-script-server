@@ -42,7 +42,9 @@ All notable changes to DazScript Server are documented here.
   returns a `MaterialCopyResult`, which still unpacks as `(copied, skipped)`
   and adds `maps_copied` and `maps_not_cleared` (channels here that kept a
   map the source doesn't have; maps are never cleared, since a map write can
-  open a modal). From the BlackByteDE fork (44dd7ea). (daz-script-server-t1ft)
+  open a modal). The copy is now one undo step, "Copy Material"; before,
+  its property writes recorded no undo step at all, so Edit > Undo
+  skipped it. From the BlackByteDE fork (44dd7ea). (daz-script-server-t1ft)
 - Requests that need the main thread fail at once with 423 `MODAL_BLOCKED`
   while Studio shows a modal dialog waiting for input; the authenticated
   error names the dialog's title, text and buttons. `/health` reports
