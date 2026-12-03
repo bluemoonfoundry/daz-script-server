@@ -305,3 +305,25 @@ public:
 private:
     DzScriptServerPane* m_pPane;
 };
+
+// GET /dialog: the modal dialog DAZ Studio is blocked on, from the snapshot the
+// main thread samples every PROGRESS_POLL_INTERVAL_MS. Never crosses threads,
+// so it answers while the main thread is stuck in the dialog.
+class DialogHandler : public IRequestHandler {
+public:
+    explicit DialogHandler(DzScriptServerPane* pane);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+};
+
+// POST /dialog/respond {"button":"Yes","title"?:"..."}: click one button on the
+// open Qt modal dialog. Not blocked by MODAL_BLOCKED or by a running script.
+class DialogRespondHandler : public IRequestHandler {
+public:
+    DialogRespondHandler(DzScriptServerPane* pane, int queueTimeoutSec);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+    int                 m_queueTimeoutSec;
+};

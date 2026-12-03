@@ -27,6 +27,11 @@ enum class ErrorCode {
     IDEMPOTENCY_KEY_IN_FLIGHT,
     IDEMPOTENCY_KEY_REUSED,
 
+    // 409 Conflict: POST /dialog/respond against the current modal dialog
+    NO_MODAL_DIALOG,
+    DIALOG_CHANGED,
+    DIALOG_BUTTON_UNAVAILABLE,
+
     // 422 Unprocessable: the artifact exists but can't be thumbnailed
     THUMBNAIL_UNSUPPORTED,
 

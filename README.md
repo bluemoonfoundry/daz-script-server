@@ -1018,11 +1018,11 @@ All endpoints except `/status`, `/health`, and `/metrics` require authentication
 | `401` | Unauthorized (missing or invalid token) |
 | `403` | Forbidden (IP not whitelisted) |
 | `404` | Not Found (unknown script, request, route or artifact) |
-| `409` | Conflict (`Idempotency-Key` still in flight) |
+| `409` | Conflict (`Idempotency-Key` still in flight; `/dialog/respond` refused: no dialog, title changed, no such button) |
 | `410` | Gone (declared artifact file deleted) |
 | `413` | Payload Too Large (request body exceeds limit) |
 | `422` | Unprocessable (`Idempotency-Key` reused with a different body) |
-| `423` | Locked (`MODAL_BLOCKED`: Studio shows a modal dialog waiting for input) |
+| `423` | Locked (`MODAL_BLOCKED`: Studio shows a modal dialog waiting for input; answer it with `POST /dialog/respond`) |
 | `429` | Too Many Requests (concurrent or rate limit exceeded) |
 | `503` | Service Unavailable (`STUDIO_BUSY`: main thread busy, or job queue full) |
 
@@ -1158,6 +1158,48 @@ auth, not rate limited)
 
 ---
 
+### `GET /dialog` and `POST /dialog/respond`
+
+**Purpose:** See and answer the modal dialog Studio is blocked on, so an
+unattended job doesn't hang on a prompt
+**Authentication:** Required
+
+`GET /dialog` returns the same snapshot a `423 MODAL_BLOCKED` body carries as
+`modal`, or `{"active": false}`:
+
+```json
+{ "active": true, "class_name": "QMessageBox", "title": "Save Changes?",
+  "message": "Save the scene?", "buttons": ["Yes", "No", "Cancel"], "duration_ms": 1830 }
+```
+
+`POST /dialog/respond` clicks one of those buttons:
+
+```bash
+curl -X POST http://127.0.0.1:18811/dialog/respond -H "X-API-Token: $TOKEN"      -d '{"button": "No", "title": "Save Changes?"}'
+# {"success": true, "clicked": "No", "title": "Save Changes?", "class_name": "QMessageBox"}
+```
+
+- `button` must equal one label from `buttons` and match exactly one enabled
+  button. `title` is optional: with it, the click happens only if the open
+  dialog still has that title.
+- Nothing is clicked on a 409: `NO_MODAL_DIALOG`, `DIALOG_CHANGED` (`detail`
+  names the open dialog) or `DIALOG_BUTTON_UNAVAILABLE` (`detail` lists the
+  buttons).
+- Neither route is refused with 423, and the click isn't held back behind the
+  script that opened the dialog. Each click is logged to the server pane and
+  to Studio's `log.txt`. The dialog state is re-read before the response,
+  so `GET /dialog` and `/health` show the result at once (or the next
+  dialog, if the click opened one).
+- Only Qt dialogs are reachable. Native OS dialogs, such as Windows file
+  pickers, aren't Qt widgets: they never cause a 423 and can't be answered.
+  Progress dialogs aren't answered either (cancel a render with
+  `POST /render/{id}/cancel`).
+
+dazpy: `client.dialog()`, `client.respond_to_dialog("No", title="Save Changes?")`,
+and a 423 raises `ModalBlockedError` with `.modal`, `.title` and `.buttons`.
+
+---
+
 ### Request identity, idempotency and errors
 
 MCP servers and other automated clients retry after timeouts and DAZ Studio
@@ -1227,6 +1269,7 @@ observed. Property edits made by hand in the DAZ UI are not counted.
 | `POST /scripts/register`, `DELETE /scripts/{id}` | Yes (overwrite or delete by name) |
 | `POST /scene/save-copy` | Yes (overwrites the same output path) |
 | `POST /geometry/frames` | Yes (read-only evaluation) |
+| `POST /dialog/respond` | **No.** A retry can click the next dialog. Pass `title` so it can't |
 
 **One error format.** Every failure has the same envelope:
 

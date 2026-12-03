@@ -148,6 +148,14 @@ public slots:
 	// Scene I/O helpers — called on the main thread through callOnMainThread().
 	Q_INVOKABLE HttpResult handleSaveCopy(const QByteArray& jsonBody);
 
+	// POST /dialog/respond — main thread, run even while a server script is
+	// running (the script that opened the dialog is blocked inside it). Clicks
+	// one button on QApplication::activeModalWidget(); see DialogRespondHandler.
+	HttpResult handleDialogRespond(const QByteArray& jsonBody);
+	// MAIN THREAD. Re-reads QApplication::activeModalWidget() into the modal
+	// snapshot (pollProgressBusy() every tick, and right after a dialog click).
+	void sampleModal(long long nowMs, bool progressActive);
+
 	// GET /capabilities — main thread (reads render engines live from DzRenderMgr).
 	// Also refreshes the snapshot served while the main thread is busy.
 	Q_INVOKABLE HttpResult handleCapabilitiesRequest();
@@ -198,6 +206,9 @@ public:
 	bool          isModalBlocked() const { return m_modalBlocked.load(); }
 	ModalSnapshot modalSnapshot() const;
 	std::string   modalBlockedErrorJson() const;
+	// GET /dialog — worker-safe: the snapshot as {"active":...,"class_name":...}
+	// (the same object as the 423 body's "modal"), or {"active":false}.
+	std::string   modalJson() const;
 	long long     mainThreadStallMs() const;
 	// How long a worker waits for the main thread to start its call before
 	// answering 503 (the request timeout; fixed while the server runs).
@@ -439,6 +450,8 @@ private:
 	std::unique_ptr<RenderAnimationHandler> m_pRenderAnimationHandler;
 	std::unique_ptr<RenderCancelHandler>    m_pRenderCancelHandler;
 	std::unique_ptr<SaveCopyHandler>      m_pSaveCopyHandler;
+	std::unique_ptr<DialogHandler>        m_pDialogHandler;
+	std::unique_ptr<DialogRespondHandler> m_pDialogRespondHandler;
 	std::unique_ptr<GeometryFramesHandler> m_pGeometryFramesHandler;  // fork: GeometryExport.h
 
 	// UI widgets

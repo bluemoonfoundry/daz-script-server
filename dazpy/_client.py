@@ -32,6 +32,7 @@ from ._client_base import (  # noqa: F401
     _batch_script,
     _bytes_or_file,
     _cancel_route,
+    _dialog_respond_payload,
     _events_params,
     _is_artifact_refusal,
     _job_headers,
@@ -991,3 +992,40 @@ class DazClient(_BaseClient):
             StudioBusyError: On HTTP 503 before the server has a snapshot.
         """
         return _json_ok(self._get("/capabilities"))
+
+    # ── Modal dialogs ─────────────────────────────────────────────────────────
+
+    def dialog(self) -> dict:
+        """Return the modal dialog DAZ Studio is blocked on, from ``GET /dialog``.
+
+        ``{"active": False}`` when none is open; otherwise ``class_name``,
+        ``title``, ``message``, ``buttons`` and ``duration_ms`` (the same
+        snapshot a :class:`~dazpy.exceptions.ModalBlockedError` carries).
+        Answers while Studio is blocked. Native OS dialogs (file pickers) are
+        not Qt dialogs and are never reported.
+
+        Raises:
+            AuthenticationError: On HTTP 401/403.
+            ServerResponseError: On HTTP 404 from a server without this route.
+        """
+        return _json_ok(self._get("/dialog"))
+
+    def respond_to_dialog(self, button: str, *, title: str | None = None) -> dict:
+        """Click *button* on the modal dialog DAZ Studio is blocked on.
+
+        *button* must equal one of the dialog's ``buttons`` labels (see
+        :meth:`dialog` or :attr:`ModalBlockedError.buttons`). Pass *title* to
+        click only if the open dialog still has that title, so a stale call
+        can't answer a different prompt. Not safe to retry blindly: a retry
+        may click the next dialog. Returns ``{"success": True, "clicked",
+        "title", "class_name"}``; the modal state is updated before it returns.
+
+        Raises:
+            ValueError: *button* is empty.
+            ServerResponseError: HTTP 409 when nothing was clicked:
+                ``error_code`` ``NO_MODAL_DIALOG``, ``DIALOG_CHANGED`` (title
+                differs) or ``DIALOG_BUTTON_UNAVAILABLE`` (``detail`` lists the
+                buttons). HTTP 404 from a server without this route.
+            AuthenticationError: On HTTP 401/403.
+        """
+        return _json_ok(self._post("/dialog/respond", _dialog_respond_payload(button, title)))

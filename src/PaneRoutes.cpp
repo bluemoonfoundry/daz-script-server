@@ -62,6 +62,8 @@ void DzScriptServerPane::setupRoutes()
 	m_pRenderAnimationHandler.reset(new RenderAnimationHandler(this));
 	m_pRenderCancelHandler.reset(new RenderCancelHandler(this));
 	m_pSaveCopyHandler.reset(new SaveCopyHandler(this));
+	m_pDialogHandler.reset(new DialogHandler(this));
+	m_pDialogRespondHandler.reset(new DialogRespondHandler(this, m_nQueueTimeoutSec));
 	m_pGeometryFramesHandler.reset(new GeometryFramesHandler(this));
 
 	// ── Routes ───────────────────────────────────────────────────────────────
@@ -198,6 +200,23 @@ void DzScriptServerPane::setupRoutes()
 	m_pServer->Post("/scene/save-copy", [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pSaveCopyHandler->handle(ctx);
+		applyContext(ctx, res);
+	});
+
+	// ── Modal dialog recovery ─────────────────────────────────────────────────
+	//
+	// GET /dialog reads the modal snapshot; POST /dialog/respond clicks one of
+	// its buttons. Neither is refused with 423 MODAL_BLOCKED.
+
+	m_pServer->Get("/dialog", [this](const httplib::Request& req, httplib::Response& res) {
+		auto ctx = toContext(req);
+		if (m_pReadChain->run(ctx)) m_pDialogHandler->handle(ctx);
+		applyContext(ctx, res);
+	});
+
+	m_pServer->Post("/dialog/respond", [this](const httplib::Request& req, httplib::Response& res) {
+		auto ctx = toContext(req);
+		if (m_pWriteChain->run(ctx)) m_pDialogRespondHandler->handle(ctx);
 		applyContext(ctx, res);
 	});
 

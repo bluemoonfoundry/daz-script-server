@@ -22,6 +22,7 @@ from .exceptions import (
     ConnectionError,
     DazBusyError,
     DazError,
+    ModalBlockedError,
     ScriptRuntimeError,
     ScriptSyntaxError,
     ServerResponseError,
@@ -145,6 +146,8 @@ def _raise_for_error(resp: _HTTPResponse) -> None:
         raise StudioBusyError(error_msg, reason=str(data.get("detail") or error_msg), retry_after=retry_after)
     if error_code == "CONCURRENT_LIMIT_EXCEEDED":
         raise ConcurrencyLimitError(error_msg, reason=error_msg, retry_after=retry_after)
+    if error_code == "MODAL_BLOCKED":
+        raise ModalBlockedError(error_msg, modal=data.get("modal"), detail=str(data.get("detail", "")))
     raise ServerResponseError(
         error_msg,
         status_code=status,
@@ -199,6 +202,16 @@ def _map_response(resp: _HTTPResponse, script: str = "") -> ExecutionResult:
 
 
 # ── Request building ─────────────────────────────────────────────────────────
+
+def _dialog_respond_payload(button: str, title: str | None) -> dict:
+    """Body for ``POST /dialog/respond``; refuses an empty label up front."""
+    if not isinstance(button, str) or not button.strip():
+        raise ValueError("button must be a non-empty label from the dialog's buttons")
+    payload = {"button": button}
+    if title is not None:
+        payload["title"] = title
+    return payload
+
 
 def _job_headers(idempotency_key: str | None, correlation_id: str | None) -> dict:
     """Optional request-identity headers for job submission routes.

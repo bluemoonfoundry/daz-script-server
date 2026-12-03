@@ -52,6 +52,7 @@ info:
     | `/scripts/register`, `DELETE /scripts/{id}` | Yes (overwrite / delete by name) |
     | `/scene/save-copy` | Yes (same output path is overwritten) |
     | `/geometry/frames` | Yes (read-only scene evaluation) |
+    | `/dialog/respond` | No: a retry can click the next dialog. Pass `title` so a retry against a different dialog is refused |
 
     ## Errors
 
@@ -93,6 +94,8 @@ tags:
     description: Authenticated downloads of the files a job declared
   - name: Scene
     description: Scene file I/O
+  - name: Dialog
+    description: Read and answer the Qt modal dialog DAZ Studio is blocked on
   - name: CompanionPlugins
     description: |
       Routes registered at runtime by optional companion plugins through
@@ -1192,6 +1195,99 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /dialog:
+    get:
+      tags: [Dialog]
+      summary: The modal dialog DAZ Studio is blocked on
+      description: |
+        Returns the modal dialog snapshot, the same object a `423 MODAL_BLOCKED`
+        body carries as `modal`, or `{"active": false}` when no dialog is open.
+        The snapshot is sampled on the main thread every 200 ms and served from
+        the worker thread, so this answers while Studio is stuck in the dialog.
+        Native OS dialogs (Windows file pickers, `#32770`) are not Qt widgets
+        and are never reported.
+      operationId: getDialog
+      security:
+        - apiToken: []
+        - bearerToken: []
+      responses:
+        '200':
+          description: Current dialog, or `{"active": false}`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /dialog/respond:
+    post:
+      tags: [Dialog]
+      summary: Click a button on the blocking modal dialog
+      description: |
+        Clicks the button labelled `button` on the open Qt modal dialog, so an
+        unattended job blocked on a prompt can continue. `button` must equal one
+        of the `buttons` labels from `GET /dialog` or a `423` body (trimmed,
+        mnemonic `&` removed) and match exactly one enabled button; otherwise
+        nothing is clicked. Pass `title` to click only if the dialog still has
+        that title, so a stale or retried request can't answer a different
+        prompt. Not refused with `423` and not held behind the script that
+        opened the dialog. The click is written to the server log and DAZ
+        Studio's log. The modal state is re-sampled before the response, so
+        `GET /dialog` and `/health` reflect the click at once: inactive if it
+        closed the dialog, or the next dialog if one opened in its place.
+
+        Out of reach: native OS dialogs (`NO_MODAL_DIALOG`) and progress
+        dialogs while DzProgress is active (cancel renders with
+        `POST /render/{id}/cancel`).
+      operationId: respondToDialog
+      security:
+        - apiToken: []
+        - bearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DialogRespondRequest'
+      responses:
+        '200':
+          description: Button clicked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRespondResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            Nothing was clicked: no Qt modal dialog is open (`NO_MODAL_DIALOG`),
+            its title differs from `title` (`DIALOG_CHANGED`, `detail` names the
+            open dialog), or no single enabled button has that label
+            (`DIALOG_BUTTON_UNAVAILABLE`, `detail` lists the buttons).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                error_code: DIALOG_BUTTON_UNAVAILABLE
+                error: "The open modal dialog has no single enabled button with that label; nothing was clicked"
+                retryable: false
+                detail: 'no button labelled "Ok"; buttons: Yes, No'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
 components:
   securitySchemes:
     apiToken:
@@ -1365,6 +1461,59 @@ components:
           type: string
           description: Destination `.duf` path; overwritten if it exists
           example: "C:/backups/scene_v2.duf"
+
+    DialogState:
+      type: object
+      description: |
+        The modal dialog snapshot. `active: false` (and no other field) when
+        no Qt modal dialog is open.
+      required: [active]
+      properties:
+        active:
+          type: boolean
+        class_name:
+          type: string
+          description: Qt class of the dialog, e.g. `QMessageBox`
+        title:
+          type: string
+        message:
+          type: string
+          description: Visible label and text-box text, truncated
+        buttons:
+          type: array
+          items:
+            type: string
+          description: Visible button labels, trimmed, `&` removed; pass one to `POST /dialog/respond`
+        duration_ms:
+          type: integer
+          description: How long the dialog has been open
+
+    DialogRespondRequest:
+      type: object
+      required: [button]
+      properties:
+        button:
+          type: string
+          description: Exact label from the dialog's `buttons`
+          example: "Yes"
+        title:
+          type: string
+          description: Click only if the open dialog still has this exact title
+          example: "Save Changes?"
+
+    DialogRespondResponse:
+      type: object
+      required: [success, clicked, title, class_name]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        clicked:
+          type: string
+        title:
+          type: string
+        class_name:
+          type: string
 
     SaveCopyResponse:
       type: object
@@ -2035,8 +2184,8 @@ components:
           description: >-
             Non-sensitive summary of the active modal dialog when
             `main_thread_state` is `modal_blocked`; null otherwise. Full title,
-            message, and button labels are returned on authenticated `423`
-            responses.
+            message, and button labels are returned by authenticated
+            `GET /dialog` and on `423` responses.
           required: [active, class_name, duration_ms]
           properties:
             active:
@@ -2328,6 +2477,9 @@ components:
             - ARTIFACT_UNAVAILABLE
             - IDEMPOTENCY_KEY_IN_FLIGHT
             - IDEMPOTENCY_KEY_REUSED
+            - NO_MODAL_DIALOG
+            - DIALOG_CHANGED
+            - DIALOG_BUTTON_UNAVAILABLE
             - THUMBNAIL_UNSUPPORTED
             - BODY_TOO_LARGE
             - RATE_LIMIT_EXCEEDED
@@ -2452,7 +2604,10 @@ components:
             error: "DAZ Studio's main thread is busy; please retry shortly"
             retryable: true
     Locked:
-      description: DAZ Studio is blocked on a modal dialog waiting for user input
+      description: |
+        DAZ Studio is blocked on a modal dialog waiting for user input. The body
+        also carries `modal` (a `DialogState`: title, message, buttons); answer
+        it with `POST /dialog/respond`.
       content:
         application/json:
           schema:

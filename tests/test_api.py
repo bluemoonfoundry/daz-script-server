@@ -2191,6 +2191,80 @@ class TestGeometryFrames(unittest.TestCase):
 
 # ─── Render batch ────────────────────────────────────────────────────────────
 
+class TestDialogRespond(unittest.TestCase):
+    """GET /dialog + POST /dialog/respond against a real Qt modal (dhu.1).
+
+    An async script opens a MessageBox and blocks inside it. The test reads the
+    dialog, checks other routes get 423, refuses a wrong label and a wrong
+    title without clicking, clicks the right button, and checks the script
+    resumes with that button's index.
+    """
+
+    def _dialog(self):
+        r = requests.get(f"{BASE_URL}/dialog", headers=auth_headers(), timeout=5)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def _respond(self, body):
+        return requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                             json=body, timeout=15)
+
+    def test_no_dialog(self):
+        self.assertEqual(self._dialog(), {"active": False})
+        r = self._respond({"button": "OK"})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error_code"], "NO_MODAL_DIALOG")
+
+    def test_missing_button_is_400(self):
+        r = self._respond({})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()["error_code"], "MISSING_FIELD")
+
+    def test_click_unblocks_the_script_that_opened_the_dialog(self):
+        title = f"dhu1-probe-{uuid.uuid4().hex[:8]}"
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(), json={
+            "script": iife(f'return MessageBox.question("Pick one", "{title}", "Alpha", "Beta");'),
+        }, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        request_id = r.json()["request_id"]
+        try:
+            snap, opened = poll_until(self._dialog, lambda d: d.get("active"), timeout=15, interval=0.2)
+            self.assertTrue(opened, f"dialog never opened: {snap}")
+            self.assertEqual(snap["title"], title)
+            self.assertEqual(snap["buttons"], ["Alpha", "Beta"])
+
+            blocked = execute(script="1;")
+            self.assertEqual(blocked.status_code, 423, blocked.text)
+            self.assertEqual(blocked.json()["modal"]["title"], title)
+
+            wrong = self._respond({"button": "Gamma"})
+            self.assertEqual(wrong.status_code, 409, wrong.text)
+            self.assertEqual(wrong.json()["error_code"], "DIALOG_BUTTON_UNAVAILABLE")
+            self.assertIn("Alpha, Beta", wrong.json()["detail"])
+            stale = self._respond({"button": "Beta", "title": "some other dialog"})
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertEqual(stale.json()["error_code"], "DIALOG_CHANGED")
+            self.assertTrue(self._dialog().get("active"), "a refused request clicked anyway")
+
+            ok = self._respond({"button": "Beta", "title": title})
+            self.assertEqual(ok.status_code, 200, ok.text)
+            self.assertEqual(ok.json()["clicked"], "Beta")
+            # No poll interval: the snapshot is re-sampled before the response.
+            self.assertEqual(self._dialog(), {"active": False})
+        finally:
+            # Never leave Studio blocked: answer whatever is still open.
+            left = self._dialog()
+            if left.get("active") and left.get("title") == title:
+                self._respond({"button": "Alpha", "title": title})
+
+        _, closed = poll_until(self._dialog, lambda d: not d.get("active"), timeout=5, interval=0.1)
+        self.assertTrue(closed, "dialog still reported after the click")
+        self.assertEqual(poll_status(request_id).get("status"), "completed")
+        result = get_result(request_id).json()
+        self.assertEqual(result.get("result"), 1, result)  # index of "Beta"
+        self.assertEqual(execute(script="1;").status_code, 200)
+
+
 class TestRenderBatch(unittest.TestCase):
     """Two 64x64 viewport variants through POST /render/batch."""
 

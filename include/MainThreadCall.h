@@ -28,7 +28,7 @@ namespace MainThreadCall {
 enum State { Pending = 0, Running = 1, Abandoned = 2 };
 
 struct Call {
-    Call() : refs(2), state(Pending) {}
+    Call() : refs(2), state(Pending), runsDuringScript(false) {}
     virtual ~Call() {}
 
     // MAIN THREAD ONLY. Does the work; called only if the claim succeeded.
@@ -38,6 +38,11 @@ struct Call {
     QSemaphore done;
     QAtomicInt refs;
     QAtomicInt state;
+    // Run even while a server script is running instead of holding the call
+    // until it returns (see ScriptScope). Only for work that never runs a
+    // DzScript: clicking a button on the modal dialog a script opened, which
+    // that script is blocked on, so holding the click would never end.
+    bool runsDuringScript;
 
 private:
     Call(const Call&);
@@ -48,7 +53,7 @@ private:
 // (QByteArray, QPointer), never std::string built by Qt (CRT heap mismatch).
 struct FunctionCall : Call {
     typedef std::function<HttpResult(DzScriptServerPane*)> Fn;
-    explicit FunctionCall(const Fn& f) : fn(f) {}
+    explicit FunctionCall(const Fn& f, bool duringScript = false) : fn(f) { runsDuringScript = duringScript; }
     HttpResult invoke(DzScriptServerPane* pane) override { return fn(pane); }
     Fn fn;
 };
@@ -105,6 +110,8 @@ struct HttpContext;
 // (yau7.2.1). Answers ctx in every case: 503 STUDIO_BUSY when Studio is busy
 // (if checkBusy) or the call isn't started within queueTimeoutSec (it then
 // never runs), 500 INTERNAL_ERROR when it can't be posted, throws, or returns
-// a status outside 100-599; otherwise fn's result. Defined in RequestHandlers.cpp.
+// a status outside 100-599; otherwise fn's result. runsDuringScript: see
+// Call::runsDuringScript. Defined in RequestHandlers.cpp.
 void callOnMainThread(DzScriptServerPane* pane, HttpContext& ctx, int queueTimeoutSec,
-                      const MainThreadCall::FunctionCall::Fn& fn, bool checkBusy = true);
+                      const MainThreadCall::FunctionCall::Fn& fn, bool checkBusy = true,
+                      bool runsDuringScript = false);

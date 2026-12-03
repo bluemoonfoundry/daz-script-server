@@ -50,6 +50,8 @@ const CapabilityRoute kCapabilityRoutes[] = {
 	{ "POST",   "/render/animation",       true,  "json"   },
 	{ "POST",   "/render/{id}/cancel",     true,  "json"   },
 	{ "POST",   "/scene/save-copy",        true,  "json"   },
+	{ "GET",    "/dialog",                 true,  "json"   },
+	{ "POST",   "/dialog/respond",         true,  "json"   },
 	{ "POST",   "/geometry/frames",        true,  "binary" },
 	{ "GET",    "/scene/events",           true,  "sse"    },
 	{ "GET",    "/render/{id}/progress",   true,  "sse"    },

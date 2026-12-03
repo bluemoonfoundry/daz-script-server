@@ -759,3 +759,33 @@ class TestAsyncScriptRegistryAndGeometry:
         mock_http.post.return_value = resp
         await client.export_geometry_frames([0], timeout=90)
         assert mock_http.post.call_args.kwargs["timeout"] == 90
+
+
+class TestAsyncDialog:
+    """GET /dialog, POST /dialog/respond (dhu.1)."""
+
+    @pytest.mark.asyncio
+    async def test_dialog(self):
+        client, mock_http = _client_with_mock_http()
+        mock_http.get.return_value = _mock_resp(json_data={"active": False})
+        assert await client.dialog() == {"active": False}
+        assert mock_http.get.call_args.args[0] == "http://127.0.0.1:18811/dialog"
+
+    @pytest.mark.asyncio
+    async def test_respond_to_dialog(self):
+        client, mock_http = _client_with_mock_http()
+        mock_http.post.return_value = _mock_resp(json_data={"success": True, "clicked": "Yes"})
+        assert (await client.respond_to_dialog("Yes", title="Save Changes?"))["clicked"] == "Yes"
+        assert mock_http.post.call_args.args[0] == "http://127.0.0.1:18811/dialog/respond"
+        assert mock_http.post.call_args.kwargs["json"] == {"button": "Yes", "title": "Save Changes?"}
+
+    @pytest.mark.asyncio
+    async def test_423_maps_to_modal_blocked_error(self):
+        client, mock_http = _client_with_mock_http()
+        modal = {"active": True, "title": "Oops", "buttons": ["OK"]}
+        mock_http.post.return_value = _mock_resp(status_code=423, json_data={
+            "success": False, "error_code": "MODAL_BLOCKED", "error": "blocked",
+            "retryable": False, "modal": modal})
+        with pytest.raises(exceptions.ModalBlockedError) as excinfo:
+            await client.execute("1;")
+        assert excinfo.value.buttons == ["OK"]

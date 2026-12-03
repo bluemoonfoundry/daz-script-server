@@ -49,11 +49,12 @@ static bool respondIfMainThreadBusy(DzScriptServerPane* pane, HttpContext& ctx)
 // it has no timeout, so a stuck main thread pins every queued request's
 // ActiveRequestSlot, and a failed invoke leaves the result unset.
 void callOnMainThread(DzScriptServerPane* pane, HttpContext& ctx, int queueTimeoutSec,
-                      const MainThreadCall::FunctionCall::Fn& fn, bool checkBusy)
+                      const MainThreadCall::FunctionCall::Fn& fn, bool checkBusy,
+                      bool runsDuringScript)
 {
     if (checkBusy && respondIfMainThreadBusy(pane, ctx)) return;
     HttpResult result;
-    switch (MainThreadCall::post(pane, new MainThreadCall::FunctionCall(fn),
+    switch (MainThreadCall::post(pane, new MainThreadCall::FunctionCall(fn, runsDuringScript),
                                  queueTimeoutSec * 1000, ctx.isClientGone, &result)) {
     case MainThreadCall::Completed:
         if (result.first < 100 || result.first > 599) {
@@ -466,4 +467,30 @@ void SaveCopyHandler::handle(HttpContext& ctx)
     callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes](DzScriptServerPane* pane) {
         return pane->handleSaveCopy(bodyBytes);
     });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+DialogHandler::DialogHandler(DzScriptServerPane* pane) : m_pPane(pane) {}
+
+void DialogHandler::handle(HttpContext& ctx)
+{
+    ctx.responseBody = m_pPane->modalJson();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+DialogRespondHandler::DialogRespondHandler(DzScriptServerPane* pane, int queueTimeoutSec)
+    : m_pPane(pane), m_queueTimeoutSec(queueTimeoutSec) {}
+
+void DialogRespondHandler::handle(HttpContext& ctx)
+{
+    // checkBusy=false: the whole point is to answer while Studio is blocked on
+    // the dialog (MODAL_BLOCKED) or a script is waiting in it (STUDIO_BUSY).
+    // runsDuringScript=true: the modal's own event loop picks the call up even
+    // though the script that opened the dialog is still on the stack.
+    const QByteArray bodyBytes = stdToQBA(ctx.body);
+    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [bodyBytes](DzScriptServerPane* pane) {
+        return pane->handleDialogRespond(bodyBytes);
+    }, /*checkBusy=*/false, /*runsDuringScript=*/true);
 }

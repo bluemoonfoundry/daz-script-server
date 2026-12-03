@@ -6,6 +6,17 @@ All notable changes to DazScript Server are documented here.
 
 ### Added
 
+- `GET /dialog` and `POST /dialog/respond`: read the Qt modal dialog Studio is
+  blocked on and click one of its buttons by exact label, so an unattended job
+  stuck on a prompt can continue. An optional `title` refuses the click if a
+  different dialog has opened. Nothing is clicked on a 409: `NO_MODAL_DIALOG`,
+  `DIALOG_CHANGED` or `DIALOG_BUTTON_UNAVAILABLE` (the detail lists the
+  buttons). Neither route is refused with 423, and the click runs even while
+  the script that opened the dialog is still running. Every click is logged to
+  the pane and Studio's log. Native OS dialogs (file pickers) are out of
+  reach. dazpy: `dialog()` / `respond_to_dialog()` on both clients, and a 423
+  now raises `ModalBlockedError` (a `ServerResponseError`) carrying the
+  dialog's `modal`, `title` and `buttons`. (daz-mcp-server-dhu.1)
 - dazpy `crowd` module: offline crowd placement math. `focus_zones()` splits
   the ground into a sharp zone (real figures only) and a blurred band
   (billboards allowed) from the camera's depth of field, using

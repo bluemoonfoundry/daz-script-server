@@ -35,6 +35,7 @@ from ._client_base import (
     _batch_script,
     _bytes_or_file,
     _cancel_route,
+    _dialog_respond_payload,
     _events_params,
     _job_headers,
     _json_ok,
@@ -532,6 +533,16 @@ class AsyncDazClient(_BaseClient):
     async def capabilities(self) -> dict:
         """See :meth:`dazpy.DazClient.capabilities`."""
         return _json_ok(await self._get("/capabilities"))
+
+    # ── Modal dialogs ─────────────────────────────────────────────────────────
+
+    async def dialog(self) -> dict:
+        """See :meth:`dazpy.DazClient.dialog`."""
+        return _json_ok(await self._get("/dialog"))
+
+    async def respond_to_dialog(self, button: str, *, title: str | None = None) -> dict:
+        """See :meth:`dazpy.DazClient.respond_to_dialog`."""
+        return _json_ok(await self._post("/dialog/respond", _dialog_respond_payload(button, title)))
 
 
 def _aiter_sse_events(resp: httpx.Response):
