@@ -4,6 +4,8 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+## [2.19.0] - 2026-12-02
+
 ### Added
 
 - `POST /geometry/frames` takes channel overrides: `channels` (bone, node or
@@ -41,6 +43,14 @@ All notable changes to DazScript Server are documented here.
   and adds `maps_copied` and `maps_not_cleared` (channels here that kept a
   map the source doesn't have; maps are never cleared, since a map write can
   open a modal). From the BlackByteDE fork (44dd7ea). (daz-script-server-t1ft)
+- Requests that need the main thread fail at once with 423 `MODAL_BLOCKED`
+  while Studio shows a modal dialog waiting for input; the authenticated
+  error names the dialog's title, text and buttons. `/health` reports
+  `main_thread_state` (`ready`, `busy`, `modal_blocked`),
+  `main_thread_stall_ms` and a short `modal` summary. (#80)
+- `/status` and `/health` report `script_running_ms`: how long the current
+  main-thread script has run, or null. Both answer without the main thread,
+  so they work while a script holds it.
 
 ### Changed
 
@@ -53,6 +63,16 @@ All notable changes to DazScript Server are documented here.
   (daz-script-server-hklf)
 
 ### Fixed
+
+- `POST /render` and `/render/batch` return 400 for an unknown `camera`.
+  They used to fall back to the current camera, so the job succeeded from
+  the wrong view. (`/render/animation` already checked.) (s2uz)
+
+- dazpy `load_morph(reverse_deformations_pose_path=...)` reported every
+  successful reverse-deformation pose as a failure (the call returns an
+  error code, 0 on success). It now also checks the pose file exists on
+  the Studio machine first, since a missing file pops two blocking
+  dialogs. From the BlackByteDE fork (76bb854). (iahl)
 
 - daz-ts `undoLast()` / `redoLast()` called `App.getUndoStack()`, which
   DazScript doesn't have, so both failed. They now use the global
@@ -83,12 +103,6 @@ All notable changes to DazScript Server are documented here.
   results read inside the group stay empty until it ends. If a queued script
   throws, `UndoStack.cancel()` reverts the earlier changes and no step is
   recorded. (dj0n, n4yp)
-
-### Added
-
-- `/status` and `/health` report `script_running_ms`: how long the current
-  main-thread script has run, or null. Both answer without the main thread,
-  so they work while a script holds it.
 
 ## [2.18.0] - 2026-11-28
 
