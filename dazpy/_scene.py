@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from ._interaction import FigureRigProfile, InteractionRecipe, PreparedInteractionResult
     from ._light import DazLight
     from ._skeleton import DazSkeleton
-    from ._undo import UndoGroup
+    from ._undo import UndoGroup, UndoStatus
 
 
 @dataclass(frozen=True)
@@ -1612,26 +1612,58 @@ class DazScene:
 
     # ── Undo / Redo ────────────────────────────────────────────────────────────
 
-    def undo_last(self) -> None:
-        """Step back one level in DAZ Studio's undo stack.
+    def undo_status(self) -> UndoStatus:
+        """Return the state of DAZ Studio's global undo stack.
 
-        Equivalent to pressing Ctrl+Z / Edit > Undo in DAZ Studio.
-        Has no effect if the undo stack is empty.
+        Reports whether undo/redo are available, the captions Edit > Undo and
+        Edit > Redo show, and how many steps each way are on the stack.
+        Changes nothing.
+        """
+        from ._undo import UndoStatus, step_undo_stack
+        _, status = step_undo_stack(self._client, 0, False)
+        return status or UndoStatus(False, False, None, None, None, None)
+
+    def undo_last(self, steps: int = 1) -> list[str]:
+        """Step back *steps* levels in DAZ Studio's undo stack.
+
+        Equivalent to pressing Ctrl+Z / Edit > Undo *steps* times. Stops
+        early when there is nothing left to undo.
 
         Note: this steps the global undo stack.  To group a series of changes
         into a single undoable operation use :meth:`undo` (the context manager).
-        """
-        script = ScriptBuilder.iife("UndoStack.undo();")
-        self._client.execute(script)
 
-    def redo_last(self) -> None:
-        """Step forward one level in DAZ Studio's undo stack.
+        Args:
+            steps: Levels to undo (default 1; 0 undoes nothing).
 
-        Equivalent to pressing Ctrl+Y / Edit > Redo in DAZ Studio.
-        Has no effect if there is nothing to redo.
+        Returns:
+            The captions of the steps undone, most recent first (fewer than
+            *steps* when the stack ran out). See :meth:`undo_status` for
+            what is left.
+
+        Raises:
+            ValueError: *steps* is negative or not an int.
         """
-        script = ScriptBuilder.iife("UndoStack.redo();")
-        self._client.execute(script)
+        from ._undo import step_undo_stack
+        return step_undo_stack(self._client, steps, False)[0]
+
+    def redo_last(self, steps: int = 1) -> list[str]:
+        """Step forward *steps* levels in DAZ Studio's undo stack.
+
+        Equivalent to pressing Ctrl+Y / Edit > Redo *steps* times. Stops
+        early when there is nothing left to redo.
+
+        Args:
+            steps: Levels to redo (default 1; 0 redoes nothing).
+
+        Returns:
+            The captions of the steps redone, in the order redone (fewer than
+            *steps* when the stack ran out).
+
+        Raises:
+            ValueError: *steps* is negative or not an int.
+        """
+        from ._undo import step_undo_stack
+        return step_undo_stack(self._client, steps, True)[0]
 
     # ── dForce simulation ──────────────────────────────────────────────────────
 

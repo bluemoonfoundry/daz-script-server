@@ -24,6 +24,14 @@ All notable changes to DazScript Server are documented here.
   (`export_geometry_frames(vertices=False)`) and daz-ts (`vertices: false`)
   support it. Harvested from the BlackByteDE fork (319b515).
   (daz-script-server-3p13)
+- dazpy `DazScene.undo_status()` returns an `UndoStatus` (`can_undo`,
+  `can_redo`, `undo_caption`, `redo_caption`, `undo_steps`, `redo_steps`;
+  the counts are `None` on builds without `getNumUndoItems`).
+  `undo_last(steps=1)` / `redo_last(steps=1)` now step several levels, stop
+  when the stack runs out, and return the captions they stepped over (they
+  returned `None`). daz-ts has the same: `undoStatus()`,
+  `undoLast(steps)` / `redoLast(steps)` returning `string[]`.
+  (daz-script-server-8pwm)
 
 ### Changed
 
@@ -36,6 +44,10 @@ All notable changes to DazScript Server are documented here.
   (daz-script-server-hklf)
 
 ### Fixed
+
+- daz-ts `undoLast()` / `redoLast()` called `App.getUndoStack()`, which
+  DazScript doesn't have, so both failed. They now use the global
+  `UndoStack`, as dazpy already did. (daz-script-server-bv4j)
 
 - `POST /scene/save-copy` no longer overwrites the scene's own file when the
   scene has unsaved changes. Restoring the scene's filename takes a second

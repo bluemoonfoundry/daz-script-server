@@ -7,6 +7,7 @@ import { DazLight } from "../../src/light.js";
 import { DazNode } from "../../src/node.js";
 import { NodeNotFoundError, ScriptRuntimeError } from "../../src/exceptions.js";
 import { jsonResponse } from "../helpers.js";
+import { UNDO_STEP_JS } from "../../src/undo.js";
 
 afterEach(() => vi.unstubAllGlobals());
 function stubSeq(...values: unknown[]) {
@@ -733,18 +734,41 @@ describe("DazScene I/O, playback, undo, dForce", () => {
     expect(scriptOf(fetchMock)).toBe(iife("Scene.loopPlayback(false);"));
   });
 
-  it("undoLast() calls App.getUndoStack().undo()", async () => {
-    const fetchMock = stubSeq(null);
+  it("undoLast() steps the global UndoStack and returns the captions undone", async () => {
+    const fetchMock = stubSeq({ done: ["Move"] });
     const scene = new DazScene(new DazClient({ token: "" }));
-    await scene.undoLast();
-    expect(scriptOf(fetchMock)).toBe(iife("App.getUndoStack().undo();"));
+    expect(await scene.undoLast()).toEqual(["Move"]);
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+    expect(body.script).toBe(iife(UNDO_STEP_JS));
+    expect(body.script).not.toContain("getUndoStack");
+    expect(body.args).toEqual({ steps: 1, redo: false });
   });
 
-  it("redoLast() calls App.getUndoStack().redo()", async () => {
-    const fetchMock = stubSeq(null);
+  it("redoLast(steps) redoes up to steps levels", async () => {
+    const fetchMock = stubSeq({ done: ["Move", "Rotate"] });
     const scene = new DazScene(new DazClient({ token: "" }));
-    await scene.redoLast();
-    expect(scriptOf(fetchMock)).toBe(iife("App.getUndoStack().redo();"));
+    expect(await scene.redoLast(3)).toEqual(["Move", "Rotate"]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).args).toEqual({ steps: 3, redo: true });
+  });
+
+  it("undoLast() rejects a negative or fractional step count without sending", async () => {
+    const fetchMock = stubSeq();
+    const scene = new DazScene(new DazClient({ token: "" }));
+    await expect(scene.undoLast(-1)).rejects.toThrow(/non-negative integer/);
+    await expect(scene.redoLast(1.5)).rejects.toThrow(/non-negative integer/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("undoStatus() reads the stack without stepping it", async () => {
+    const fetchMock = stubSeq({
+      done: [], can_undo: true, can_redo: false, undo_caption: "Move", redo_caption: "",
+      undo_steps: 4, redo_steps: null,
+    });
+    const scene = new DazScene(new DazClient({ token: "" }));
+    expect(await scene.undoStatus()).toEqual({
+      canUndo: true, canRedo: false, undoCaption: "Move", redoCaption: null, undoSteps: 4, redoSteps: null,
+    });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).args).toEqual({ steps: 0, redo: false });
   });
 
   it("isSimulating() calls App.getSimulationMgr().isSimulating()", async () => {

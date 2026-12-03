@@ -12,7 +12,7 @@
 import * as vm from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DazClient } from "../../src/client.js";
-import { UndoGroup, withUndo } from "../../src/undo.js";
+import { UNDO_STEP_JS, UndoGroup, withUndo } from "../../src/undo.js";
 import { jsonResponse } from "../helpers.js";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -237,5 +237,64 @@ describe("UndoGroup script", () => {
   it("escapes the queued script", async () => {
     const out = runScript(await groupScript([['"a\\"b\\n" + "</script>";']]));
     expect(out.result).toEqual(['a"b\n</script>']);
+  });
+});
+
+describe("UNDO_STEP_JS", () => {
+  /** Run the step script against a fake stack of `undo` captions (oldest first) and `redo` captions (next redo last). */
+  function step(
+    stack: { undo: string[]; redo: string[] },
+    args: { steps: number; redo: boolean },
+    opts: { undoReturns?: unknown; noCounts?: boolean } = {},
+  ) {
+    const st: Record<string, unknown> = {
+      canUndo: () => stack.undo.length > 0,
+      canRedo: () => stack.redo.length > 0,
+      getUndoCaption: () => stack.undo[stack.undo.length - 1] ?? "",
+      getRedoCaption: () => stack.redo[stack.redo.length - 1] ?? "",
+      undo: () => {
+        if (opts.undoReturns === false) return false;
+        stack.redo.push(stack.undo.pop()!);
+        return opts.undoReturns;
+      },
+      redo: () => {
+        stack.undo.push(stack.redo.pop()!);
+        return true;
+      },
+    };
+    if (!opts.noCounts) {
+      st.getNumUndoItems = () => stack.undo.length;
+      st.getNumRedoItems = () => stack.redo.length;
+    }
+    const context = vm.createContext({ UndoStack: st, getArguments: () => [args] });
+    return JSON.parse(JSON.stringify(vm.runInContext(`(function(){${UNDO_STEP_JS}})()`, context)));
+  }
+
+  it("undoes most recent first and stops when the stack runs out", () => {
+    const out = step({ undo: ["A", "B"], redo: [] }, { steps: 5, redo: false }, { undoReturns: true });
+    expect(out).toEqual({
+      done: ["B", "A"], can_undo: false, can_redo: true, undo_caption: "", redo_caption: "A",
+      undo_steps: 0, redo_steps: 2,
+    });
+  });
+
+  it("redoes in order and reports the stack after", () => {
+    const out = step({ undo: ["A"], redo: ["C", "B"] }, { steps: 1, redo: true });
+    expect(out.done).toEqual(["B"]);
+    expect(out.undo_caption).toBe("B");
+    expect(out.redo_caption).toBe("C");
+  });
+
+  it("treats an undefined undo() return (older builds) as success, only explicit false as failure", () => {
+    expect(step({ undo: ["A"], redo: [] }, { steps: 1, redo: false }, { undoReturns: undefined }).done).toEqual(["A"]);
+    expect(step({ undo: ["A"], redo: [] }, { steps: 1, redo: false }, { undoReturns: false }).done).toEqual([]);
+  });
+
+  it("steps 0 only reports; counts are null on builds without getNumUndoItems", () => {
+    const out = step({ undo: ["A"], redo: [] }, { steps: 0, redo: false }, { noCounts: true });
+    expect(out).toEqual({
+      done: [], can_undo: true, can_redo: false, undo_caption: "A", redo_caption: "",
+      undo_steps: null, redo_steps: null,
+    });
   });
 });

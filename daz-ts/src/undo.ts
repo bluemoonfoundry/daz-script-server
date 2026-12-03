@@ -2,6 +2,79 @@ import type { DazClient, RetryOptions } from "./client.js";
 import type { ExecutionResult } from "./result.js";
 import { ScriptBuilder } from "./scriptBuilder.js";
 
+/**
+ * Steps the global undo stack (`redo`: forward) up to `steps` times and
+ * reports the captions it stepped over plus the stack afterwards. Stops
+ * early when the stack runs out. `undo()`/`redo()` return false on failure
+ * in current builds but nothing in older ones, so only an explicit false
+ * stops. getNumUndoItems/getNumRedoItems are missing from older builds
+ * (null then). Same script as dazpy's `UNDO_STEP_JS`.
+ */
+export const UNDO_STEP_JS = `
+var a = getArguments()[0] || {};
+var st = UndoStack;
+function count(fn) { return typeof st[fn] === "function" ? st[fn]() : null; }
+var done = [];
+for (var i = 0; i < a.steps; i++) {
+    if (a.redo ? !st.canRedo() : !st.canUndo()) break;
+    var caption = String(a.redo ? st.getRedoCaption() : st.getUndoCaption());
+    if ((a.redo ? st.redo() : st.undo()) === false) break;
+    done.push(caption);
+}
+return {
+    done: done,
+    can_undo: st.canUndo(), can_redo: st.canRedo(),
+    undo_caption: String(st.getUndoCaption()), redo_caption: String(st.getRedoCaption()),
+    undo_steps: count("getNumUndoItems"), redo_steps: count("getNumRedoItems")
+};
+`;
+
+/** DAZ Studio's global undo stack, from {@link DazScene.undoStatus}. */
+export interface UndoStatus {
+  /** `true` when Edit > Undo is available. */
+  canUndo: boolean;
+  /** `true` when Edit > Redo is available. */
+  canRedo: boolean;
+  /** Caption of the step Edit > Undo would revert (`null` when there is none). */
+  undoCaption: string | null;
+  /** Caption of the step Edit > Redo would reapply (`null` when there is none). */
+  redoCaption: string | null;
+  /** Steps that can be undone (`null` on builds without `getNumUndoItems`). */
+  undoSteps: number | null;
+  /** Steps that can be redone (`null` on builds without `getNumRedoItems`). */
+  redoSteps: number | null;
+}
+
+/**
+ * Run {@link UNDO_STEP_JS}; resolve to the captions stepped over and the
+ * stack after (`status` is `null` when the script returned no object, i.e.
+ * it was queued inside an {@link UndoGroup}).
+ */
+export async function stepUndoStack(
+  client: DazClient,
+  steps: number,
+  redo: boolean,
+): Promise<{ done: string[]; status: UndoStatus | null }> {
+  if (!Number.isInteger(steps) || steps < 0) {
+    throw new Error(`steps must be a non-negative integer; got ${String(steps)}`);
+  }
+  const data = (await client.execute(ScriptBuilder.iife(UNDO_STEP_JS), { steps, redo })).value;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return { done: [], status: null };
+  const d = data as Record<string, unknown>;
+  const count = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+  return {
+    done: Array.isArray(d.done) ? d.done.map(String) : [],
+    status: {
+      canUndo: Boolean(d.can_undo),
+      canRedo: Boolean(d.can_redo),
+      undoCaption: typeof d.undo_caption === "string" && d.undo_caption ? d.undo_caption : null,
+      redoCaption: typeof d.redo_caption === "string" && d.redo_caption ? d.redo_caption : null,
+      undoSteps: count(d.undo_steps),
+      redoSteps: count(d.redo_steps),
+    },
+  };
+}
+
 interface QueuedCall {
   script: string;
   args: unknown;
