@@ -19,6 +19,7 @@ API Reference
    cinematics
    shots
    shot_library
+   crowd
    light
    materials
    geometry

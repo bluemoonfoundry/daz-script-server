@@ -4,6 +4,20 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- dazpy `crowd` module: offline crowd placement math. `focus_zones()` splits
+  the ground into a sharp zone (real figures only) and a blurred band
+  (billboards allowed) from the camera's depth of field, using
+  `shot_library.depth_of_field_limits` and its 0.03 mm circle of confusion; a
+  figure counts as blurred only when its whole height is outside the sharp
+  range. `scatter()` is a seeded Poisson-disk sampler over a `Region` (box,
+  polygon or a bounding box's footprint) with minimum spacing, `count` or
+  `density` (per m²) and `KeepOut` circles around heroes and furniture.
+  `facing_yaw()` / `clamped_yaw()` turn cards toward the camera, optionally
+  limited to ±N° (default 25) around each card's base heading.
+  (daz-mcp-server-dhu.7)
+
 ## [2.19.0] - 2026-12-02
 
 ### Added

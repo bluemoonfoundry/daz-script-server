@@ -130,6 +130,7 @@ from .cinematics import (
 )
 from . import shots
 from . import shot_library
+from . import crowd
 from .shots import Shot, CoveragePlan, apply_shot
 from ._result import ExecutionResult
 from ._polling import execute_long
@@ -180,6 +181,7 @@ from . import exceptions
 __all__ = [
     "shots",
     "shot_library",
+    "crowd",
     "Shot",
     "CoveragePlan",
     "apply_shot",
