@@ -24,23 +24,21 @@ class MaterialInfo:
 
 @dataclass(frozen=True)
 class MaterialProperty:
-    """One property on a material, from :meth:`DazMaterial.property_values`.
+    """One property on a material, from :meth:`DazMaterial.property_values`."""
 
-    Attributes:
-        type: ``"numeric"``, ``"color"`` (value ``"#rrggbb"``), ``"image"``
-            (value the map's file path, or ``None``) or ``"unknown"`` (value
-            ``None``).
-        map: File path of a texture map on a numeric or color channel
-            (Diffuse Color, Glossy Roughness, ...), or ``None``. A map
-            overrides *value* in the render, so check it before treating a
-            channel as untextured. Always ``None`` for ``"image"``
-            properties, whose map is their *value*.
-    """
-
+    #: Internal property name (``"Diffuse Color"``).
     name: str
+    #: Label shown in the Surfaces pane (``"Base Color"``).
     label: str
+    #: ``"numeric"``, ``"color"`` (value ``"#rrggbb"``), ``"image"`` (value the
+    #: map's file path, or ``None``) or ``"unknown"`` (value ``None``).
     type: str
+    #: The property's value, as described for *type*.
     value: Any
+    #: File path of a texture map on a numeric or color channel (Diffuse Color,
+    #: Glossy Roughness, ...), or ``None``. A map overrides *value* in the
+    #: render, so check it before treating a channel as untextured. Always
+    #: ``None`` for ``"image"`` properties, whose map is their *value*.
     map: str | None = None
 
 
@@ -53,17 +51,13 @@ class MaterialCopyResult(tuple):
 
     Unpacks as ``(copied, skipped)`` like the plain tuple it used to be;
     the map counts are attributes.
-
-    Attributes:
-        copied: Properties whose value was copied.
-        skipped: Source properties with no match here, or whose value Studio refused.
-        maps_copied: Texture maps copied onto numeric or color channels.
-        maps_not_cleared: Labels of channels here that kept a map the source
-            channel doesn't have. Maps are never cleared, since a map write
-            can open a modal dialog in Studio; clear these by hand if needed.
     """
 
+    #: Texture maps copied onto numeric or color channels.
     maps_copied: int
+    #: Labels of channels here that kept a map the source channel doesn't
+    #: have. Maps are never cleared, since a map write can open a modal dialog
+    #: in Studio; clear these by hand if needed.
     maps_not_cleared: list[str]
 
     def __new__(cls, copied: int, skipped: int, maps_copied: int = 0,
@@ -75,10 +69,12 @@ class MaterialCopyResult(tuple):
 
     @property
     def copied(self) -> int:
+        """Properties whose value was copied."""
         return self[0]
 
     @property
     def skipped(self) -> int:
+        """Source properties with no match here, or whose value Studio refused."""
         return self[1]
 
     def __repr__(self) -> str:
