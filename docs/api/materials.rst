@@ -10,10 +10,8 @@ DazMaterial
    :show-inheritance:
 
 .. autoclass:: dazpy.MaterialProperty
-   :members:
 
 .. autoclass:: dazpy.MaterialCopyResult
-   :members:
 
 DazMorph
 --------

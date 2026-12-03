@@ -34,22 +34,19 @@ return {
 
 @dataclass(frozen=True)
 class UndoStatus:
-    """DAZ Studio's global undo stack, from :meth:`DazScene.undo_status`.
+    """DAZ Studio's global undo stack, from :meth:`DazScene.undo_status`."""
 
-    Attributes:
-        can_undo: ``True`` when Edit > Undo is available.
-        can_redo: ``True`` when Edit > Redo is available.
-        undo_caption: Caption of the step Edit > Undo would revert (``None`` when there is none).
-        redo_caption: Caption of the step Edit > Redo would reapply (``None`` when there is none).
-        undo_steps: Steps that can be undone (``None`` on builds without ``getNumUndoItems``).
-        redo_steps: Steps that can be redone (``None`` on builds without ``getNumRedoItems``).
-    """
-
+    #: ``True`` when Edit > Undo is available.
     can_undo: bool
+    #: ``True`` when Edit > Redo is available.
     can_redo: bool
+    #: Caption of the step Edit > Undo would revert (``None`` when there is none).
     undo_caption: str | None
+    #: Caption of the step Edit > Redo would reapply (``None`` when there is none).
     redo_caption: str | None
+    #: Steps that can be undone (``None`` on builds without ``getNumUndoItems``).
     undo_steps: int | None
+    #: Steps that can be redone (``None`` on builds without ``getNumRedoItems``).
     redo_steps: int | None
 
     @classmethod
