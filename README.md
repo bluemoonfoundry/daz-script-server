@@ -1,6 +1,6 @@
 # DazScript Server
 
-**Version 2.18.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
+**Version 2.19.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
 
 [![Docs](https://img.shields.io/badge/docs-dazpy%20SDK-blue)](https://bluemoonfoundry.github.io/daz-script-server/)
 [![HTTP API](https://img.shields.io/badge/docs-HTTP%20API%20reference-blue)](https://bluemoonfoundry.github.io/daz-script-server/api-reference/)
@@ -82,7 +82,7 @@ Categories: fundamentals, character, animation, rendering, geometry, export, ml_
 ### Getting Started
 - [Quick Start](#-quick-start)
 - [Why This Exists](#why-this-exists)
-- [What's New in v2.18.0](#whats-new-in-v2180)
+- [What's New in v2.19.0](#whats-new-in-v2190)
 - [Earlier Releases](#earlier-releases)
 - [Requirements](#requirements)
 - [Getting the Plugin](#getting-the-plugin)
@@ -160,47 +160,57 @@ DAZ Studio is powerful for 3D content creation, but automation is limited to man
 
 ---
 
-## What's New in v2.18.0
+## What's New in v2.19.0
 
-### 🧵 dForce simulations report success again
+### ↩️ Undo you can inspect
 
-**`run_dforce_simulation` works.** Studio's `simulate()` returns a `DzError`
-object, which dazpy tested for truthiness, so every simulation, successful or
-not, failed with "dForce simulation failed: [object Object]". dazpy now reads
-the error code: success returns, a real failure carries Studio's message and
-code, and a whole-scene run with no dForce-enabled node says so up front.
+`DazScene.undo_status()` tells you what Edit > Undo and Edit > Redo would
+do, and how many steps each way are on the stack. `undo_last()` and
+`redo_last()` take a step count and return the captions they stepped over.
 
 ```python
 from dazpy import DazScene
 
 scene = DazScene()
-scene.run_dforce_simulation()          # waits; raises only on a real failure
-if scene.clear_dforce_simulation():    # False: nothing to clear, no dialog
-    print("cleared")
+print(scene.undo_status())        # UndoStatus(can_undo=True, undo_caption='Set Pose', undo_steps=4, ...)
+print(scene.undo_last(steps=2))   # ['Set Pose', 'Add Camera']
 ```
 
-**No more stuck dialog on clear.** On a scene without dForce,
-`clear_dforce_simulation()` used to make Studio pop "No objects to clear
-dForce simulation data from", which blocks Studio until someone clicks OK.
-It now checks first and returns `False`; `True` means it cleared.
+daz-ts 0.4.0 has the same (`undoStatus()`, `undoLast(steps)`), and its
+`undoLast()`/`redoLast()` work again: they called `App.getUndoStack()`,
+which DazScript doesn't have. `UndoGroup` in both SDKs now really records
+one undo step.
 
-daz-ts 0.3.1 has the same fixes (`runDforceSimulation()`,
-`clearDforceSimulation(): Promise<boolean>`). Verified live on DS4 4.24 and
-DS6 6.26.
+### 🧱 Studio stuck? Requests say why
 
-Also in this release: live test files are opt-in (`DAZ_LIVE_TESTS=1`), and
-tests that clear the scene refuse one with your content unless
-`DAZ_LIVE_ALLOW_CLEAR=1`.
+While Studio shows a modal dialog, requests fail at once with 423
+`MODAL_BLOCKED`, naming the dialog, instead of waiting out the timeout.
+A script that has held the main thread for 10 s or more makes new sync
+requests fail with 503 `STUDIO_BUSY`. `/health` reports
+`main_thread_state` (`ready`, `busy`, `modal_blocked`) and
+`script_running_ms`.
 
-Plugin and dazpy 2.18.0 release with daz-ts 0.3.1. The plugin is unchanged
-apart from its version. Full list:
-[`CHANGELOG.md`](CHANGELOG.md#2180---2026-11-28).
+### Also in this release
+
+- **Geometry frames:** `POST /geometry/frames` takes channel overrides
+  (`channels` + `values`, one row per override set) and `"vertices": false`
+  for bone origins only. dazpy and daz-ts support both.
+- **Material maps:** `property_values()` reports texture maps on color and
+  numeric channels (`MaterialProperty.map`), and `copy_from()` copies them
+  as one undoable "Copy Material" step.
+- **Fixes:** `/scene/save-copy` no longer overwrites the scene's own file;
+  `/render` and `/render/batch` return 400 for an unknown camera instead of
+  rendering from the current one; `load_morph` no longer reports successful
+  reverse deformations as failures.
+
+Plugin and dazpy 2.19.0 release with daz-ts 0.4.0. Full list:
+[`CHANGELOG.md`](CHANGELOG.md#2190---2026-12-02).
 
 ---
 
 ## Earlier Releases
 
-Notes for v2.17.0 (scene recipes v2: asset references, compatibility checks, fitting) and earlier are in [`CHANGELOG.md`](CHANGELOG.md).
+Notes for v2.18.0 (dForce simulations report success; no clear-simulation dialog) and earlier are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 

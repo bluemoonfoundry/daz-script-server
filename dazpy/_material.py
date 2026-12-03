@@ -30,12 +30,60 @@ class MaterialProperty:
         type: ``"numeric"``, ``"color"`` (value ``"#rrggbb"``), ``"image"``
             (value the map's file path, or ``None``) or ``"unknown"`` (value
             ``None``).
+        map: File path of a texture map on a numeric or color channel
+            (Diffuse Color, Glossy Roughness, ...), or ``None``. A map
+            overrides *value* in the render, so check it before treating a
+            channel as untextured. Always ``None`` for ``"image"``
+            properties, whose map is their *value*.
     """
 
     name: str
     label: str
     type: str
     value: Any
+    map: str | None = None
+
+
+# Undo caption of the step :meth:`DazMaterial.copy_from` records.
+COPY_MATERIAL_UNDO_LABEL = "Copy Material"
+
+
+class MaterialCopyResult(tuple):
+    """Result of :meth:`DazMaterial.copy_from`.
+
+    Unpacks as ``(copied, skipped)`` like the plain tuple it used to be;
+    the map counts are attributes.
+
+    Attributes:
+        copied: Properties whose value was copied.
+        skipped: Source properties with no match here, or whose value Studio refused.
+        maps_copied: Texture maps copied onto numeric or color channels.
+        maps_not_cleared: Labels of channels here that kept a map the source
+            channel doesn't have. Maps are never cleared, since a map write
+            can open a modal dialog in Studio; clear these by hand if needed.
+    """
+
+    maps_copied: int
+    maps_not_cleared: list[str]
+
+    def __new__(cls, copied: int, skipped: int, maps_copied: int = 0,
+                maps_not_cleared: list[str] | None = None) -> MaterialCopyResult:
+        self = super().__new__(cls, (copied, skipped))
+        self.maps_copied = maps_copied
+        self.maps_not_cleared = list(maps_not_cleared or [])
+        return self
+
+    @property
+    def copied(self) -> int:
+        return self[0]
+
+    @property
+    def skipped(self) -> int:
+        return self[1]
+
+    def __repr__(self) -> str:
+        return (f"MaterialCopyResult(copied={self[0]}, skipped={self[1]}, "
+                f"maps_copied={self.maps_copied}, maps_not_cleared={self.maps_not_cleared!r})")
 
 
 @dataclass(frozen=True)
@@ -205,7 +253,8 @@ class DazMaterial(DazElement):
         """Every property on the material with its type and value, in one call.
 
         Colors come back as ``"#rrggbb"``; image properties as the map's file
-        path (``None`` when no map is set).
+        path (``None`` when no map is set). Numeric and color channels also
+        report a texture map bound to them in ``map``.
         """
         script = ScriptBuilder.iife(_MATERIAL_JS + f"""
             var m = {self._locator};
@@ -213,19 +262,23 @@ class DazMaterial(DazElement):
             var out = [];
             for (var i = 0; i < m.getNumProperties(); i++) {{
                 var p = m.getProperty(i);
-                var e = {{name: p.getName(), label: p.getLabel(), type: "unknown", value: null}};
+                var e = {{name: p.getName(), label: p.getLabel(), type: "unknown", value: null, map: null}};
                 if (_isColor(p)) {{ e.type = "color"; e.value = _readColor(p); }}
                 else if (p.inherits("DzNumericProperty")) {{ e.type = "numeric"; e.value = p.getValue(); }}
                 else if (p.inherits("DzImageProperty")) {{
                     e.type = "image";
                     try {{ var img = p.getValue(); e.value = img ? img.getFilename() : null; }} catch (x) {{ e.value = null; }}
                 }}
+                if (e.type !== "image" && typeof p.getMapValue === "function") {{
+                    try {{ var mv = p.getMapValue(); if (mv) e.map = String(mv.getFilename()); }} catch (x) {{}}
+                }}
                 out.push(e);
             }}
             return out;
         """)
         raw = self._client.execute(script).value or []
-        return [MaterialProperty(r["name"], r["label"], r["type"], r["value"]) for r in raw]
+        return [MaterialProperty(r["name"], r["label"], r["type"], r["value"], r.get("map") or None)
+                for r in raw]
 
     def set_property_value(self, name: str, value: Any) -> MaterialPropertyWrite:
         """Set a numeric or color property found by internal name, then label.
@@ -292,12 +345,25 @@ class DazMaterial(DazElement):
         }
         raise MaterialError(messages.get(status, f"Failed to set {name!r}"))
 
-    def copy_from(self, source: DazMaterial) -> tuple[int, int]:
+    def copy_from(self, source: DazMaterial) -> MaterialCopyResult:
         """Copy every property value from *source* onto matching properties here.
 
-        Properties are matched by internal name. Returns ``(copied, skipped)``,
-        where skipped counts source properties with no match here or whose
-        value Studio refused.
+        The copy is one undo step, labeled ``"Copy Material"``, so Edit >
+        Undo (or :meth:`DazScene.undo_last`) reverts all of it. Inside an
+        :class:`~dazpy.UndoGroup` it can't be used: its result is only
+        known once the group ends, and this method needs it straight away.
+
+        Properties are matched by internal name. Texture maps on numeric and
+        color channels are copied too, by handing over the source's loaded
+        texture (no file lookup, so a missing file can't open a dialog). A
+        map here whose source channel has none is left in place and listed
+        in ``maps_not_cleared``.
+
+        Returns:
+            :class:`MaterialCopyResult`, which unpacks as ``(copied, skipped)``
+            (skipped counts source properties with no match here or whose
+            value Studio refused) and carries ``maps_copied`` and
+            ``maps_not_cleared``.
 
         Raises:
             MaterialError: If either material is not found.
@@ -307,17 +373,37 @@ class DazMaterial(DazElement):
             var _src = {source._locator};
             var _dst = {self._locator};
             if (!_src || !_dst) return null;
-            var copied = 0, skipped = 0;
+            var copied = 0, skipped = 0, mapsCopied = 0, notCleared = [];
+            // One undo step: outside a hold, script property writes record
+            // nothing, so Edit > Undo could not revert the copy.
+            UndoStack.beginHold();
+            try {{
             for (var i = 0; i < _src.getNumProperties(); i++) {{
                 var sp = _src.getProperty(i);
                 if (!sp) continue;
                 var dp = _dst.findProperty(sp.getName());
                 if (!dp || typeof sp.getValue !== "function" || typeof dp.setValue !== "function") {{ skipped++; continue; }}
-                try {{ dp.setValue(sp.getValue()); copied++; }} catch (e) {{ skipped++; }}
+                try {{ dp.setValue(sp.getValue()); copied++; }} catch (e) {{ skipped++; continue; }}
+                // getValue()/setValue() leave a numeric/color channel's map behind.
+                if (typeof sp.getMapValue !== "function" || typeof dp.getMapValue !== "function") continue;
+                try {{
+                    var sm = sp.getMapValue(), dm = dp.getMapValue();
+                    if (sm) {{
+                        if (sm !== dm && typeof dp.setMap === "function") dp.setMap(sm);
+                        mapsCopied++;
+                    }} else if (dm) {{
+                        notCleared.push(String(dp.getLabel()));
+                    }}
+                }} catch (e) {{}}
             }}
-            return {{copied: copied, skipped: skipped}};
+            }} catch (e) {{ UndoStack.cancel(); throw e; }}
+            if (copied || mapsCopied) UndoStack.accept({ScriptBuilder.to_js(COPY_MATERIAL_UNDO_LABEL)});
+            else UndoStack.cancel();
+            return {{copied: copied, skipped: skipped, maps_copied: mapsCopied, maps_not_cleared: notCleared}};
         """)
         raw = self._client.execute(script).value
         if raw is None:
             raise MaterialError("Source or destination material not found")
-        return int(raw["copied"]), int(raw["skipped"])
+        return MaterialCopyResult(int(raw["copied"]), int(raw["skipped"]),
+                                  int(raw.get("maps_copied") or 0),
+                                  [str(x) for x in raw.get("maps_not_cleared") or []])

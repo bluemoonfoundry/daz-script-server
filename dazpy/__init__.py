@@ -13,7 +13,7 @@ Typical usage::
     figure.find_bone("r_forearm").set_local_rotation(0, 0, 45)
 """
 
-__version__ = "2.18.0"
+__version__ = "2.19.0"
 
 from ._client import DazClient
 from ._scene import (
@@ -40,7 +40,7 @@ from ._skeleton import BoneAim, DazSkeleton, LookAtResult
 from ._bone import DazBone
 from ._camera import DazCamera
 from ._light import DazLight
-from ._material import DazMaterial, MaterialInfo, MaterialProperty, MaterialPropertyWrite
+from ._material import DazMaterial, MaterialCopyResult, MaterialInfo, MaterialProperty, MaterialPropertyWrite
 from ._modifier import DazModifier
 from ._morph import DazMorph
 from ._dforce import DazDForce
@@ -197,6 +197,7 @@ __all__ = [
     "MorphInfo",
     "NumericPropertyWrite",
     "MaterialInfo",
+    "MaterialCopyResult",
     "MaterialProperty",
     "MaterialPropertyWrite",
     "ViewportCamera",
