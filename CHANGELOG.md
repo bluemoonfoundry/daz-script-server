@@ -53,6 +53,21 @@ All notable changes to DazScript Server are documented here.
 - dazpy `crowd_scene.orient_crowd()`: turns every card and instance item in a
   crowd to face a camera position around Y only (real figures stay put); run
   it again after the camera moves. (daz-mcp-server-dhu.11)
+- dazpy `seat` module: sit a figure on a chair, sofa or bed by its geometry,
+  not its bounding box (whose top is the backrest on most chairs).
+  `find_seat_surface()` bins vertex heights and takes the highest band that
+  covers close to the widest floor area (a cushion top over the seat pan, a
+  mattress over the frame, not the arm rests), and returns a height map of it
+  with a `back_direction` toward whatever rises above it. `plan_sit()` tries
+  facing away from the backrest, then the prop's other axes, and places the
+  pelvis back against the backrest, or with everything below the buttocks
+  hanging past the front edge (a chair pose on a bed faces off its side), then
+  checks it offline. `fit_check()`: pelvis-to-surface gap <= 2 cm and limb
+  penetration < 1 cm. `sit_on(scene, figure, prop)` does it live: reads the
+  prop and its child nodes (props too, which `/geometry/frames` does not
+  take), turns the figure, stages it with `build_sit_recipe()` and measures
+  the result. Live on Genesis 9: gap 0.0 cm on two chairs and a twin bed.
+  (daz-mcp-server-dhu.13)
 
 ### Fixed
 
@@ -67,6 +82,10 @@ All notable changes to DazScript Server are documented here.
   set, because `findProperty()` matches names and Base Color's name is
   "Diffuse Color". Properties are now looked up by their UI label.
   (daz-mcp-server-dhu.11)
+- dazpy `build_sit_recipe()`: with only a `seat_point`, both feet were also
+  aimed at the seat point, and averaging the three placements pulled the
+  pelvis about two thirds of the pelvis-to-feet distance off the seat. Feet
+  are now placed only from `support_points`. (daz-mcp-server-dhu.13)
 
 ## [2.19.0] - 2026-12-02
 

@@ -997,7 +997,18 @@ def build_sit_recipe(
     support_points: list[Vector3] | None = None,
     foot_anchors: tuple[str, str] = ("l_foot", "r_foot"),
 ) -> InteractionRecipe:
-    """Build a seat/lean preset for a single character."""
+    """Build a seat/lean preset for a single character.
+
+    Args:
+        actor_label: The figure to seat, already in a sitting pose.
+        seat_point: Where the pelvis bone goes. For a chair, use
+            :meth:`dazpy.seat.SeatSurface.seat_point` (or :func:`dazpy.seat.sit_on`),
+            not the prop's bounding-box top, which is usually the backrest.
+        support_points: Foot placements, one per entry of *foot_anchors* (the
+            last one repeats). Without them the feet stay where the pose puts
+            them: aiming them at *seat_point* would pull the pelvis off the seat.
+        foot_anchors: Foot anchors paired with *support_points*.
+    """
 
     constraints: list[PoseTarget | ContactTarget | LookAtTarget | BalanceTarget | HandTarget | FootTarget] = [
         BalanceTarget(
@@ -1007,17 +1018,13 @@ def build_sit_recipe(
             center_of_mass_hint=seat_point,
         )
     ]
-    for index, anchor_name in enumerate(foot_anchors):
-        target_point = None
-        if support_points:
-            target_point = support_points[min(index, len(support_points) - 1)]
-        elif seat_point is not None:
-            target_point = seat_point
+    for index, anchor_name in enumerate(foot_anchors if support_points else ()):
+        assert support_points is not None
         constraints.append(
             FootTarget(
                 figure_label=actor_label,
                 anchor_name=anchor_name,
-                target_point=target_point,
+                target_point=support_points[min(index, len(support_points) - 1)],
             )
         )
     return InteractionRecipe(

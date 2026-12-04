@@ -1,0 +1,416 @@
+"""Unit tests for dazpy.seat: seat surfaces from vertex heights, fit_check. No Studio."""
+
+import math
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+
+from dazpy import build_sit_recipe
+from dazpy._interaction_profile import BalanceTarget, FootTarget
+from dazpy.seat import (fit_check, find_seat_surface, pelvis_clearance, plan_sit, rear_reach,
+                        overhang_reach, rest_height, sit_on, snap_direction)
+
+
+# ── synthetic props: vertices only, like /geometry/frames gives them ─────────
+
+
+def grid(x0, x1, z0, z1, y, step=2.0, dome=0.0):
+    """A horizontal sheet of vertices at height *y*; *dome* raises its middle."""
+    cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
+    rx, rz = (x1 - x0) / 2, (z1 - z0) / 2
+    out = []
+    nx, nz = int((x1 - x0) / step), int((z1 - z0) / step)
+    for i in range(nx + 1):
+        for k in range(nz + 1):
+            x, z = x0 + i * step, z0 + k * step
+            bump = dome * max(0.0, 1 - ((x - cx) / rx) ** 2) * max(0.0, 1 - ((z - cz) / rz) ** 2)
+            out.append((x, y + bump, z))
+    return out
+
+
+def wall_x(x0, x1, z, y0, y1, step=2.0):
+    """A vertical panel along x (a backrest or headboard)."""
+    return [(x0 + i * step, y0 + j * step, z)
+            for i in range(int((x1 - x0) / step) + 1) for j in range(int((y1 - y0) / step) + 1)]
+
+
+def post(x, z, y0, y1, step=2.0):
+    return [(x, y0 + j * step, z) for j in range(int((y1 - y0) / step) + 1)]
+
+
+def chair(seat=45.0, back_top=100.0, dome=0.0, offset=(0.0, 0.0)):
+    ox, oz = offset
+    verts = grid(-22, 22, -22, 22, seat, dome=dome) + grid(-22, 22, -22, 22, seat - 4)
+    for x in (-21, 21):
+        for z in (-21, 21):
+            verts += post(x, z, 0, seat - 4)
+    verts += wall_x(-22, 22, -23, seat, back_top)
+    return [(x + ox, y, z + oz) for x, y, z in verts]
+
+
+def bed():
+    mattress = grid(-45, 45, -95, 95, 55, step=4) + grid(-45, 45, -95, 95, 35, step=4)
+    headboard = wall_x(-46, 46, -97, 0, 120, step=4)
+    return mattress + headboard + post(-44, 94, 0, 35) + post(44, 94, 0, 35)
+
+
+def sofa():
+    seat = grid(-90, 90, -30, 30, 45, step=4) + grid(-90, 90, -30, 30, 20, step=4)
+    arms = grid(-110, -90, -30, 30, 65, step=4) + grid(90, 110, -30, 30, 65, step=4)
+    back = wall_x(-90, 90, -32, 20, 90, step=4)
+    return seat + arms + back
+
+
+class FindSeatSurfaceTests(unittest.TestCase):
+    def test_tall_backrest_chair_seat_is_not_the_box_top(self):
+        surface = find_seat_surface(chair(seat=45, back_top=111))
+        self.assertIsNotNone(surface)
+        self.assertAlmostEqual(surface.height, 45.0, delta=0.5)
+        self.assertAlmostEqual(surface.prop_top, 111.0, delta=0.5)
+        self.assertAlmostEqual(surface.center[0], 0.0, delta=2.5)
+        self.assertAlmostEqual(surface.center[2], 0.0, delta=2.5)
+        self.assertGreater(surface.area, 1500)
+
+    def test_backrest_direction_points_at_the_back(self):
+        surface = find_seat_surface(chair())
+        bx, bz = surface.back_direction
+        self.assertAlmostEqual(bx, 0.0, delta=0.1)
+        self.assertAlmostEqual(bz, -1.0, delta=0.1)
+
+    def test_stool_has_no_back(self):
+        verts = grid(-15, 15, -15, 15, 70) + post(-14, -14, 0, 70) + post(14, 14, 0, 70)
+        surface = find_seat_surface(verts)
+        self.assertAlmostEqual(surface.height, 70.0, delta=0.5)
+        self.assertIsNone(surface.back_direction)
+
+    def test_domed_cushion_height_is_the_top_of_the_dome(self):
+        surface = find_seat_surface(chair(seat=45, dome=5.0))
+        self.assertAlmostEqual(surface.height, 50.0, delta=1.0)
+        self.assertLess(surface.height_at(-20.5, 20.5), 46.0)  # the front rim stays low
+
+    def test_bed_mattress_top(self):
+        surface = find_seat_surface(bed())
+        self.assertAlmostEqual(surface.height, 55.0, delta=0.5)
+        self.assertAlmostEqual(surface.back_direction[1], -1.0, delta=0.1)
+
+    def test_sofa_seat_not_the_arm_rests(self):
+        surface = find_seat_surface(sofa())
+        self.assertAlmostEqual(surface.height, 45.0, delta=0.5)
+        self.assertAlmostEqual(surface.center[0], 0.0, delta=3.0)
+
+    def test_footprint_restricts_to_one_chair(self):
+        verts = chair(seat=45) + chair(seat=60, offset=(100.0, 0.0))
+        surface = find_seat_surface(verts, footprint=(70, -30, 130, 30))
+        self.assertAlmostEqual(surface.height, 60.0, delta=0.5)
+        self.assertAlmostEqual(surface.center[0], 100.0, delta=2.5)
+
+    def test_world_position_does_not_matter(self):
+        moved = [(x + 333.0, y + 12.0, z - 71.0) for x, y, z in chair()]
+        surface = find_seat_surface(moved)
+        self.assertAlmostEqual(surface.height, 57.0, delta=0.5)
+        self.assertAlmostEqual(surface.center[0], 333.0, delta=2.5)
+
+    def test_nothing_to_sit_on(self):
+        self.assertIsNone(find_seat_surface([]))
+        self.assertIsNone(find_seat_surface(post(0, 0, 0, 200)))
+        self.assertIsNone(find_seat_surface(wall_x(-50, 50, 0, 0, 200)))
+        # a footprint with no vertices in it
+        self.assertIsNone(find_seat_surface(chair(), footprint=(500, 500, 600, 600)))
+
+    def test_to_dict(self):
+        d = find_seat_surface(chair()).to_dict()
+        self.assertEqual(set(d), {"height", "center", "area", "band", "prop_bottom", "prop_top",
+                                  "back_direction", "cells", "cell"})
+
+
+# ── figure side ───────────────────────────────────────────────────────────────
+
+
+def buttocks(center, bottom, radius=10.0, step=2.0):
+    """A bowl of skin vertices whose lowest point is *bottom* under *center*."""
+    cx, cz = center
+    out = []
+    n = int(radius / step)
+    for i in range(-n, n + 1):
+        for k in range(-n, n + 1):
+            x, z = cx + i * step, cz + k * step
+            r = math.hypot(i * step, k * step)
+            if r <= radius:
+                out.append((x, bottom + r * r / radius / 2, z))
+    return out
+
+
+class FitCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.surface = find_seat_surface(chair(seat=45))
+
+    def test_resting_on_the_seat_passes(self):
+        verts = buttocks((0.0, 0.0), 45.5)
+        fit = fit_check(verts, (0.0, 55.0, 0.0), self.surface)
+        self.assertAlmostEqual(fit.pelvis_gap, 0.5, delta=1e-6)
+        self.assertEqual(fit.penetration, 0.0)
+        self.assertTrue(fit.passed)
+        self.assertTrue(fit.to_dict()["passed"])
+
+    def test_floating_fails_the_gap(self):
+        fit = fit_check(buttocks((0.0, 0.0), 49.0), (0.0, 60.0, 0.0), self.surface)
+        self.assertAlmostEqual(fit.pelvis_gap, 4.0, delta=1e-6)
+        self.assertFalse(fit.gap_ok)
+        self.assertFalse(fit.passed)
+
+    def test_sinking_fails_penetration(self):
+        fit = fit_check(buttocks((0.0, 0.0), 42.0), (0.0, 52.0, 0.0), self.surface)
+        self.assertAlmostEqual(fit.penetration, 3.0, delta=1e-6)
+        self.assertGreater(fit.penetrating_vertices, 0)
+        self.assertFalse(fit.passed)
+
+    def test_limbs_under_the_seat_do_not_count(self):
+        # Lower legs tucked under the seat pan, 30 cm below the surface.
+        verts = buttocks((0.0, 0.0), 45.5) + post(5, 10, 5, 15)
+        fit = fit_check(verts, (0.0, 55.0, 0.0), self.surface)
+        self.assertTrue(fit.passed)
+
+    def test_thigh_through_the_seat_fails(self):
+        verts = buttocks((0.0, 0.0), 45.5) + [(8.0, 44.0, 15.0)]
+        fit = fit_check(verts, (0.0, 55.0, 0.0), self.surface)
+        self.assertAlmostEqual(fit.penetration, 1.0, delta=1e-6)
+        self.assertFalse(fit.penetration_ok)
+
+    def test_no_skin_over_the_seat(self):
+        fit = fit_check(buttocks((200.0, 0.0), 45.5), (200.0, 55.0, 0.0), self.surface)
+        self.assertIsNone(fit.pelvis_gap)
+        self.assertFalse(fit.passed)
+
+    def test_pelvis_clearance(self):
+        verts = buttocks((3.0, 4.0), 40.0) + [(3.0, 20.0, 60.0)]  # a foot far forward
+        self.assertAlmostEqual(pelvis_clearance(verts, (3.0, 52.0, 4.0)), 12.0)
+        self.assertIsNone(pelvis_clearance(verts, (100.0, 52.0, 0.0)))
+
+    def test_seat_point_rests_the_buttocks_on_the_surface(self):
+        verts = buttocks((0.0, 0.0), 0.0)  # standing at the origin
+        pelvis = (0.0, 11.0, 0.0)
+        target = self.surface.seat_point(pelvis_clearance(verts, pelvis))
+        shift = [t - p for t, p in zip(target, pelvis)]
+        moved = [(x + shift[0], y + shift[1], z + shift[2]) for x, y, z in verts]
+        fit = fit_check(moved, target, self.surface)
+        self.assertAlmostEqual(fit.pelvis_gap, 0.0, delta=1e-6)
+        self.assertTrue(fit.passed)
+
+
+class SitRecipeTests(unittest.TestCase):
+    def test_seat_point_alone_leaves_the_feet_to_the_pose(self):
+        recipe = build_sit_recipe("G9", seat_point=(0.0, 55.0, 0.0))
+        self.assertEqual([type(c) for c in recipe.constraints], [BalanceTarget])
+
+    def test_support_points_place_the_feet(self):
+        recipe = build_sit_recipe("G9", seat_point=(0.0, 55.0, 0.0),
+                                  support_points=[(-10.0, 0.0, 40.0), (10.0, 0.0, 40.0)])
+        feet = [c for c in recipe.constraints if isinstance(c, FootTarget)]
+        self.assertEqual([f.target_point for f in feet], [(-10.0, 0.0, 40.0), (10.0, 0.0, 40.0)])
+
+
+# ── sit_on against a fake scene ───────────────────────────────────────────────
+
+
+class _FakeFrames:
+    def __init__(self, verts, pelvis):
+        self.vertices = [verts]
+        self._pelvis = pelvis
+
+    def bone(self, name):
+        return [self._pelvis]
+
+
+class _FakeClient:
+    """export_geometry_frames returns the figure, moved by what the recipe applied."""
+
+    def __init__(self, scene):
+        self.scene = scene
+
+    def export_geometry_frames(self, frames, node=None, bones=None):
+        dx, dy, dz = self.scene.offset
+        verts = [(x + dx, y + dy, z + dz) for x, y, z in self.scene.figure]
+        px, py, pz = self.scene.pelvis
+        return _FakeFrames(verts, (px + dx, py + dy, pz + dz))
+
+
+class _FakeNode:
+    def __init__(self, euler=(0.0, 0.0, 0.0)):
+        self.local_euler = euler
+        self.rotations = []
+
+    def set_rotation(self, x, y, z):
+        self.rotations.append((x, y, z))
+        self.local_euler = (x, y, z)
+
+
+class _FakeScene:
+    frame = 0
+
+    def __init__(self, prop_yaw=0.0):
+        self.figure = buttocks((0.0, 0.0), 0.0)  # sitting pose, at the origin
+        self.pelvis = (0.0, 11.0, 0.0)
+        self.offset = (0.0, 0.0, 0.0)
+        self._client = _FakeClient(self)
+        self.recipes = []
+        self.prop = _FakeNode((0.0, prop_yaw, 0.0))
+        self.skeleton = _FakeNode()
+
+    def resolve_node(self, ref):
+        return self.prop
+
+    def find_skeleton_by_label(self, label):
+        return self.skeleton
+
+    def apply_interaction_recipe(self, recipe):
+        self.recipes.append(recipe)
+        target = recipe.constraints[0].center_of_mass_hint
+        self.offset = tuple(t - p for t, p in zip(target, self.pelvis))
+        return None
+
+
+class SitOnTests(unittest.TestCase):
+    def sit(self, verts, scene=None, **kwargs):
+        import dazpy.seat as seat_mod
+        original = seat_mod.prop_vertices
+        seat_mod.prop_vertices = lambda _scene, _prop: verts
+        try:
+            return sit_on(scene or _FakeScene(), "G9", "Chair", **kwargs)
+        finally:
+            seat_mod.prop_vertices = original
+
+    def test_sits_on_the_cushion_back_against_the_backrest(self):
+        scene = _FakeScene()
+        result = self.sit(chair(seat=45, back_top=110, offset=(50.0, 0.0)), scene)
+        x, y, z = result.seat_point
+        self.assertAlmostEqual(y, 56.0, delta=0.5)  # bowl bottom 11 cm under the pelvis, on the 45 cm seat
+        self.assertAlmostEqual(x, 50.0, delta=2.5)
+        self.assertAlmostEqual(z, -10.0, delta=1.0)  # buttocks (10 cm behind the pelvis) at the rear edge
+        self.assertTrue(result.plan.against_back)
+        self.assertAlmostEqual(result.yaw_degrees, 0.0)  # backrest at -Z: face +Z
+        self.assertEqual(scene.skeleton.rotations, [])  # already facing that way
+        self.assertTrue(result.passed, result.fit)
+        d = result.to_dict()
+        self.assertTrue(d["fit_check"]["passed"])
+        self.assertEqual(len(d["plans"]), 3)  # +Z first, then the side axes; never facing the backrest
+
+    def test_turns_to_face_away_from_a_backrest_on_the_side(self):
+        turned = [(-z, y, x) for x, y, z in chair()]  # backrest now at +X
+        scene = _FakeScene(prop_yaw=-90.0)
+        result = self.sit(turned, scene)
+        self.assertAlmostEqual(result.yaw_degrees, -90.0)  # face -X
+        self.assertAlmostEqual(scene.skeleton.local_euler[1], -90.0)
+        self.assertAlmostEqual(result.seat_point[0], 10.0, delta=1.0)
+        self.assertTrue(result.passed)
+
+    def test_no_turning(self):
+        scene = _FakeScene()
+        scene.skeleton.local_euler = (0.0, 90.0, 0.0)
+        result = self.sit(chair(), scene, turn=False)
+        self.assertAlmostEqual(result.yaw_degrees, 90.0)
+        self.assertEqual(scene.skeleton.rotations, [])
+        self.assertEqual(len(result.plans), 1)
+
+    def test_no_seat_raises(self):
+        with self.assertRaisesRegex(ValueError, "no seat surface"):
+            self.sit(post(0, 0, 0, 200))
+
+
+def chair_pose(pelvis=(0.0, 20.0, 0.0)):
+    """A figure in a chair pose facing +Z: buttocks 20 cm under the pelvis,
+    thighs 42 cm forward at seat level, calves hanging 45 cm from the knees."""
+    px, py, pz = pelvis
+    seat = py - 20.0
+    verts = [(x + px, y, z + pz) for x, y, z in buttocks((0.0, 0.0), seat)]
+    verts += [(px + dx, seat + dy, pz + dz) for dx in (-8.0, 0.0, 8.0)
+              for dz in range(0, 41, 4) for dy in (2.0, 8.0)]
+    verts += [(px + dx, seat - dy, pz + 42.0) for dx in (-6.0, 6.0) for dy in range(0, 46, 3)]
+    return verts, pelvis
+
+
+class PlanSitTests(unittest.TestCase):
+    def test_chair_faces_away_from_the_back(self):
+        verts, pelvis = chair_pose()
+        plans = plan_sit(find_seat_surface(chair(seat=45)), verts, pelvis)
+        best = plans[0]
+        self.assertTrue(best.fit.passed, best.fit)
+        self.assertTrue(best.against_back)
+        self.assertAlmostEqual(best.yaw_degrees, 0.0)
+        self.assertAlmostEqual(best.seat_point[1], 65.0, delta=0.6)
+
+    def test_bed_faces_off_its_side_not_down_its_length(self):
+        verts, pelvis = chair_pose()
+        surface = find_seat_surface(bed())
+        plans = plan_sit(surface, verts, pelvis)
+        along = [p for p in plans if p.against_back]
+        self.assertEqual(len(along), 1)
+        self.assertFalse(along[0].fit.passed)  # calves through the mattress
+        best = plans[0]
+        self.assertTrue(best.fit.passed, best.fit)
+        self.assertAlmostEqual(abs(best.yaw_degrees), 90.0)
+        # the knees end at the long edge (x = +-45), the calves hang past it
+        self.assertAlmostEqual(abs(best.seat_point[0]), 45.0 - 42.0, delta=2.5)
+        self.assertAlmostEqual(best.seat_point[1], 75.0, delta=0.6)
+
+    def test_turned_figure_is_planned_from_its_own_facing(self):
+        # The same pose already turned to face +X (yaw 90).
+        verts, pelvis = chair_pose()
+        turned = [(z, y, -x) for x, y, z in verts]
+        plans = plan_sit(find_seat_surface(chair(seat=45)), turned, pelvis, figure_yaw=90.0)
+        self.assertAlmostEqual(plans[0].yaw_degrees, 0.0)
+        self.assertTrue(plans[0].fit.passed, plans[0].fit)
+
+    def test_no_turn_keeps_the_facing(self):
+        verts, pelvis = chair_pose()
+        plans = plan_sit(find_seat_surface(bed()), verts, pelvis, turn=False)
+        self.assertEqual([p.yaw_degrees for p in plans], [0.0])
+
+    def test_nothing_to_sit_with(self):
+        self.assertEqual(plan_sit(find_seat_surface(chair()), [(0.0, 50.0, 0.0)], (0.0, 40.0, 0.0)), [])
+
+    def test_rest_height_follows_the_dome(self):
+        surface = find_seat_surface(chair(seat=45, dome=5.0))
+        bowl = buttocks((0.0, 0.0), 0.0)
+        self.assertAlmostEqual(rest_height(bowl, (0.0, 20.0, 0.0), surface), 70.0, delta=0.6)
+        self.assertIsNone(rest_height(bowl, (300.0, 20.0, 0.0), surface))
+
+    def test_overhang_reach(self):
+        verts, pelvis = chair_pose()
+        self.assertAlmostEqual(overhang_reach(verts, pelvis, (0.0, 1.0), 20.0), 42.0)
+        # shins slanting back under the seat: the edge goes where the slant starts
+        slanted = verts + [(0.0, 0.0 - d, 42.0 - d) for d in range(2, 30, 2)]
+        self.assertAlmostEqual(overhang_reach(slanted, pelvis, (0.0, 1.0), 20.0), 30.0)  # 12 cm deep
+        # sideways, the right calf is 6 cm out
+        self.assertAlmostEqual(overhang_reach(verts, pelvis, (1.0, 0.0), 20.0), 6.0)
+        self.assertIsNone(overhang_reach(buttocks((0.0, 0.0), 0.0), (0.0, 20.0, 0.0), (0.0, 1.0), 20.0))
+
+
+class PlacementTests(unittest.TestCase):
+    def test_seat_point_without_a_back_is_the_center(self):
+        surface = find_seat_surface(grid(-15, 15, -15, 15, 70) + post(-14, -14, 0, 70))
+        self.assertEqual(surface.seat_point(10.0, rear_reach=12.0), (surface.center[0], 80.0, surface.center[2]))
+
+    def test_setback_never_passes_the_middle(self):
+        surface = find_seat_surface(chair())
+        self.assertAlmostEqual(surface.seat_point(0.0, rear_reach=80.0)[2], surface.center[2])
+
+    def test_rear_reach(self):
+        verts = buttocks((0.0, 0.0), 0.0) + [(0.0, 60.0, -30.0)]  # a hand far behind, above the band
+        self.assertAlmostEqual(rear_reach(verts, (0.0, 11.0, 0.0), (0.0, -1.0), below=11.0), 10.0)
+        self.assertEqual(rear_reach([], (0.0, 11.0, 0.0), (0.0, -1.0)), 0.0)
+
+    def test_snap_direction(self):
+        sx, sz = snap_direction((-0.97, -0.23))
+        self.assertAlmostEqual(sx, -1.0)
+        self.assertAlmostEqual(sz, 0.0, places=9)
+        # a prop turned 30 degrees snaps to its own axes
+        sx, sz = snap_direction((math.sin(math.radians(25)), math.cos(math.radians(25))), yaw_degrees=30.0)
+        self.assertAlmostEqual(math.degrees(math.atan2(sx, sz)), 30.0)
+        # too far from any axis: unchanged
+        self.assertEqual(snap_direction((0.7071, 0.7071)), (0.7071, 0.7071))
+
+
+if __name__ == "__main__":
+    unittest.main()

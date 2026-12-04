@@ -133,6 +133,7 @@ from . import shot_library
 from . import crowd
 from . import impostor
 from . import crowd_scene
+from . import seat
 from .shots import Shot, CoveragePlan, apply_shot
 from ._result import ExecutionResult
 from ._polling import execute_long
@@ -187,6 +188,7 @@ __all__ = [
     "crowd",
     "impostor",
     "crowd_scene",
+    "seat",
     "Shot",
     "CoveragePlan",
     "apply_shot",
