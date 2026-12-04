@@ -983,13 +983,16 @@ paths:
                   Frame boundary, animation renders (`event: progress`; frame N of M about to start):
                   `data: {"request_id":"rnd-1a2b3c4d","percent":25.00,"frame":2,"total_frames":8}`
                   Completion (`event: complete`):
-                  `data: {"request_id":"rnd-1a2b3c4d","output_path":"/path/render.png","file_size_bytes":123456,"duration_ms":9800}`
+                  `data: {"request_id":"rnd-1a2b3c4d","output_path":"/path/render.png","file_size_bytes":123456,"duration_ms":9800,"queue_wait_ms":40,"exec_ms":9800}`
                   `file_size_bytes` is the summed size of every file the job declared
                   (each frame of an animation render, whose `output_path` stays the
                   `{frame}` template).
                   Failure or cancellation (`event: error`; `error_code` is
                   `SCRIPT_ERROR` or `JOB_CANCELLED`, same fields as `ErrorResponse`):
-                  `data: {"request_id":"rnd-1a2b3c4d","error_code":"SCRIPT_ERROR","error":"...","retryable":false,"duration_ms":1200}`
+                  `data: {"request_id":"rnd-1a2b3c4d","error_code":"SCRIPT_ERROR","error":"...","retryable":false,"duration_ms":1200,"queue_wait_ms":40,"exec_ms":1200}`
+                  `queue_wait_ms` (submit request's arrival to start) and `exec_ms` (run time) are
+                  present when the render started; a render cancelled while queued has
+                  neither.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1627,6 +1630,24 @@ components:
         retryable:
           type: boolean
           description: Present only when `success` is false
+        queue_wait_ms:
+          type: integer
+          minimum: 0
+          description: |
+            Milliseconds from the HTTP request's arrival (for an async job or
+            render, its submit request) until the main thread started the
+            script: time spent behind other work, including any wait before
+            the job could be queued. Present once the script has started;
+            absent when the request failed before reaching the main thread,
+            or the async job was cancelled while queued.
+        exec_ms:
+          type: integer
+          minimum: 0
+          description: |
+            Milliseconds the script itself ran on the main thread. A large
+            `queue_wait_ms` with a small `exec_ms` means contention, not a
+            slow script. Present once the script has finished (for async jobs,
+            the same value as `duration_ms`).
         server_instance_id:
           type: string
         correlation_id:
@@ -1882,6 +1903,14 @@ components:
           $ref: '#/components/schemas/JobObservation'
         elapsed_ms:
           type: integer
+        queue_wait_ms:
+          type: integer
+          minimum: 0
+          description: Milliseconds from the submit request's arrival to main-thread start; present once the job has started
+        exec_ms:
+          type: integer
+          minimum: 0
+          description: Milliseconds the job ran on the main thread; present once it has finished
         queue_position:
           type: integer
           description: Only meaningful when `status` is `queued`

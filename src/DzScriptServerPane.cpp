@@ -636,7 +636,9 @@ QString DzScriptServerPane::buildResponseJson(bool success,
                                               const QVariant& result,
                                               const QStringList& output,
                                               const QVariant& error,
-                                              const QString& requestId)
+                                              const QString& requestId,
+                                              qint64 queueWaitMs,
+                                              qint64 execMs)
 {
 	JsonBuilder json;
 	json.startObject();
@@ -661,6 +663,13 @@ QString DzScriptServerPane::buildResponseJson(bool success,
 	if (!requestId.isEmpty()) {
 		json.addMember("request_id", requestId);
 	}
+
+	// dhu.3: tell main-thread contention (queue_wait_ms: request arrival to
+	// main-thread start) from script runtime (exec_ms). -1 = not measured.
+	if (queueWaitMs >= 0)
+		json.addMember("queue_wait_ms", queueWaitMs);
+	if (execMs >= 0)
+		json.addMember("exec_ms", execMs);
 
 	json.finishObject();
 	return json.toString();

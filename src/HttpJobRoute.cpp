@@ -27,6 +27,7 @@ private:
 HttpContext toContext(const httplib::Request& req)
 {
 	HttpContext ctx;
+	ctx.arrivedAtMs = QDateTime::currentMSecsSinceEpoch();
 	ctx.body       = req.body;
 	ctx.remoteAddr = req.remote_addr.empty() ? "unknown" : req.remote_addr;
 	if (req.matches.size() > 1)

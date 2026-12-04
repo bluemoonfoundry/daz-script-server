@@ -31,11 +31,15 @@ struct HttpContext {
     // Request::is_connection_closed). Empty when not backed by a socket.
     std::function<bool()> isClientGone;
 
+    // Epoch ms when the request was read off the socket (toContext). Job
+    // results measure queue_wait_ms from here (dhu.3). 0 when not set.
+    long long   arrivedAtMs;
+
     int         responseStatus;
     std::string responseBody;
     std::string responseContentType;
 
-    HttpContext() : responseStatus(200), responseContentType("application/json") {}
+    HttpContext() : arrivedAtMs(0), responseStatus(200), responseContentType("application/json") {}
 
     std::string getHeader(const std::string& name) const {
         std::map<std::string, std::string>::const_iterator it = headers.find(name);

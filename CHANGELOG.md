@@ -6,6 +6,18 @@ All notable changes to DazScript Server are documented here.
 
 ### Added
 
+- `queue_wait_ms` and `exec_ms` on script and job results, so a slow call can
+  be told apart as main-thread contention or script runtime. `queue_wait_ms`
+  runs from the HTTP request's arrival (for async jobs and renders, the submit
+  request's) until the main thread starts it, so it includes a submission
+  that itself waited for the main thread (Studio 4 scripts, every render);
+  `exec_ms` is how long the script ran. Sent on `/execute`
+  and `/scripts/{id}/execute` responses, on async `/requests/{id}/status` once
+  the job has started and `/requests/{id}/result` once it has finished, and on
+  the render progress stream's `complete`/`error` events. A job cancelled
+  while queued has neither. dazpy: `ExecutionResult.queue_wait_ms` /
+  `.exec_ms` and the same on `RenderResult`; `None` from an older server.
+  (daz-mcp-server-dhu.3)
 - `GET /dialog` and `POST /dialog/respond`: read the Qt modal dialog Studio is
   blocked on and click one of its buttons by exact label, so an unattended job
   stuck on a prompt can continue. An optional `title` refuses the click if a

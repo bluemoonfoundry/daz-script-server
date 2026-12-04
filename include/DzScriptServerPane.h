@@ -117,7 +117,7 @@ public slots:
 	// Returns HttpResult (status, jsonBody) so handlers can set the correct HTTP status code.
 	Q_INVOKABLE HttpResult handleExecuteRequest(const QByteArray& jsonBody, const QByteArray& clientIP, qint64 acceptedAtMs);
 	Q_INVOKABLE HttpResult handleRegisterScript(const QByteArray& jsonBody, const QByteArray& clientIP);
-	Q_INVOKABLE HttpResult handleRegistryExecuteRequest(const QByteArray& scriptText, const QByteArray& scriptId, const QByteArray& requestBody, const QByteArray& clientIP);
+	Q_INVOKABLE HttpResult handleRegistryExecuteRequest(const QByteArray& scriptText, const QByteArray& scriptId, const QByteArray& requestBody, const QByteArray& clientIP, qint64 acceptedAtMs);
 
 	// On Studio 6 these are called directly from HTTP workers and use only local,
 	// reentrant Qt Core values plus mutex-protected services. Studio 4 routes them
@@ -128,19 +128,21 @@ public slots:
 	Q_INVOKABLE HttpResult handleAsyncExecuteEnqueue(const QByteArray& jsonBody,
 	                                                const QByteArray& clientIP,
 	                                                int maxScriptLengthKB,
-	                                                const QByteArray& correlationId);
+	                                                const QByteArray& correlationId,
+	                                                qint64 arrivedAtMs);
 	Q_INVOKABLE HttpResult handleAsyncScriptEnqueue(const QByteArray& scriptBytes,
 	                                                const QByteArray& scriptIdBytes,
 	                                                const QByteArray& bodyBytes,
-	                                                const QByteArray& correlationId);
+	                                                const QByteArray& correlationId,
+	                                                qint64 arrivedAtMs);
 
 	// Render enqueue still builds Daz/Qt render work on the main thread.
 	Q_INVOKABLE HttpResult handleAsyncRenderEnqueue(const QByteArray& jsonBody,
-	                                               const QByteArray& correlationId);
+	                                               const QByteArray& correlationId, qint64 arrivedAtMs);
 	Q_INVOKABLE HttpResult handleAsyncRenderBatchEnqueue(const QByteArray& jsonBody,
-	                                                    const QByteArray& correlationId);
+	                                                    const QByteArray& correlationId, qint64 arrivedAtMs);
 	Q_INVOKABLE HttpResult handleAsyncRenderAnimationEnqueue(const QByteArray& jsonBody,
-	                                                        const QByteArray& correlationId);
+	                                                        const QByteArray& correlationId, qint64 arrivedAtMs);
 	// Main thread. False only when the scene has no camera with this label;
 	// a pre-flight script that fails to run lets the job through (s2uz).
 	bool renderCameraExists(const QString& camera);
@@ -242,6 +244,7 @@ public:
 	QString              enqueueAsyncRequest(const QString& scriptText, const QString& scriptFile,
 	                                         const QString& reportFile, const QVariantMap& args,
 	                                         const QString& idPrefix, const QString& correlationId,
+	                                         qint64 arrivedAtMs,
 	                                         qint64& outSubmittedAt, QString& outError);
 	std::pair<int, std::string> getAsyncStatusJson(const std::string& requestId);
 	std::pair<int, std::string> getAsyncResultJson(const std::string& requestId, bool doWait, int timeoutSec,
@@ -313,7 +316,9 @@ private:
 	                          const QVariant& result,
 	                          const QStringList& output,
 	                          const QVariant& error,
-	                          const QString& requestId = QString());
+	                          const QString& requestId = QString(),
+	                          qint64 queueWaitMs = -1,
+	                          qint64 execMs = -1);
 
 	void    loadSettings();
 	void    saveSettings();

@@ -8,6 +8,7 @@ from typing import Any
 from collections.abc import Callable
 
 from ._client import DazClient
+from ._result import timing_ms
 from ._sse import iter_sse_events
 from .exceptions import RenderError, TimeoutError
 
@@ -57,6 +58,10 @@ class RenderResult:
     duration_ms: int = 0
     error: str = ""
     request_id: str = ""
+    # Submission to main-thread start, and render run time; None from an
+    # older server. See ExecutionResult.
+    queue_wait_ms: int | None = None
+    exec_ms: int | None = None
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
@@ -138,6 +143,8 @@ def _wait_render_sse(
                             output_path=data.get("output_path", ""),
                             file_size_bytes=int(data.get("file_size_bytes", -1)),
                             duration_ms=int(data.get("duration_ms", 0)),
+                            queue_wait_ms=timing_ms(data, "queue_wait_ms"),
+                            exec_ms=timing_ms(data, "exec_ms"),
                         )
                     if event_type == "error":
                         raise RenderError(data.get("error", "Render failed"), request_id=request_id)
@@ -169,6 +176,8 @@ def _wait_render_sse(
                 success=True,
                 output_path=out_path,
                 duration_ms=int(data.get("duration_ms", 0)),
+                queue_wait_ms=timing_ms(data, "queue_wait_ms"),
+                exec_ms=timing_ms(data, "exec_ms"),
             )
         status = data.get("status")
         if status == "failed":

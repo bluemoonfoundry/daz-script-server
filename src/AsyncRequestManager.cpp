@@ -37,10 +37,19 @@ void AsyncRequestManager::setServerInstanceId(const QString& id)
 
 // ─── HTTP-thread API ──────────────────────────────────────────────────────────
 
+namespace {
+// The HTTP arrival time, or the submission time when none was given or the
+// clock moved backwards between the two.
+qint64 arrivalOrNow(qint64 arrivedAt, qint64 submittedAt)
+{
+    return (arrivedAt > 0 && arrivedAt <= submittedAt) ? arrivedAt : submittedAt;
+}
+}
+
 AsyncRequestManager::SubmitResult AsyncRequestManager::submit(
     const QString& scriptText, const QString& scriptFile,
     const QString& reportFile, const QVariantMap& args, const QString& idPrefix,
-    const QString& correlationId)
+    const QString& correlationId, qint64 arrivedAt)
 {
     SubmitResult r;
     r.accepted    = false;
@@ -72,6 +81,7 @@ AsyncRequestManager::SubmitResult AsyncRequestManager::submit(
     req.scriptFile    = scriptFile;
     req.reportFile    = reportFile;
     req.args          = args;
+    req.arrivedAt     = arrivedAt;
     if (!reportFile.isEmpty()) {
         req.args.insert("__dssReportFile", reportFile);
         req.progressSource = PROGRESS_REPORT;
@@ -114,6 +124,7 @@ AsyncRequestManager::SubmitResult AsyncRequestManager::enqueue(AsyncRequest req,
         req.id               = MetricsCollector::generateAsyncId(idPrefix);
         req.serverInstanceId = m_serverInstanceId;
         req.submittedAt      = QDateTime::currentMSecsSinceEpoch();
+        req.arrivedAt        = arrivalOrNow(req.arrivedAt, req.submittedAt);
         m_requests.insert(req.id, req);
         m_queue.enqueue(req.id);
 
@@ -130,7 +141,7 @@ AsyncRequestManager::SubmitResult AsyncRequestManager::enqueue(AsyncRequest req,
 
 AsyncRequestManager::SubmitResult AsyncRequestManager::submitRender(
     const QString& scriptText, const QString& idPrefix, const QString& correlationId,
-    const QString& frameReportFile)
+    const QString& frameReportFile, qint64 arrivedAt)
 {
     // Start the frame report empty so the job never sees another run's
     // events. If it can't be created the render still runs; Studio 4's
@@ -154,11 +165,13 @@ AsyncRequestManager::SubmitResult AsyncRequestManager::submitRender(
     }
     req.correlationId = correlationId;
     req.scriptText    = scriptText;
+    req.arrivedAt     = arrivedAt;
     return enqueue(req, idPrefix);
 }
 
 QVector<AsyncRequestManager::SubmitResult> AsyncRequestManager::submitRenderBatch(
-    const QStringList& scriptTexts, const QString& idPrefix, const QString& correlationId)
+    const QStringList& scriptTexts, const QString& idPrefix, const QString& correlationId,
+    qint64 arrivedAt)
 {
     QVector<SubmitResult> results;
     const int n = scriptTexts.size();
@@ -184,6 +197,7 @@ QVector<AsyncRequestManager::SubmitResult> AsyncRequestManager::submitRenderBatc
             req.serverInstanceId = m_serverInstanceId;
             req.scriptText       = scriptTexts[i];
             req.submittedAt      = now;
+            req.arrivedAt        = arrivalOrNow(arrivedAt, now);
 
             m_requests.insert(req.id, req);
             m_queue.enqueue(req.id);
@@ -1153,9 +1167,26 @@ std::string AsyncRequestManager::activityJson(const AsyncRequest& req)
     return s;
 }
 
+qint64 AsyncRequestManager::queueWaitMs(const QString& id) const
+{
+    QMutexLocker locker(&m_mutex);
+    QMap<QString, AsyncRequest>::const_iterator it = m_requests.constFind(id);
+    if (it == m_requests.constEnd()) return -1;
+    const AsyncRequest& req = it.value();
+    if (req.startedAt <= 0 || req.arrivedAt <= 0) return -1;
+    return qMax<qint64>(0, req.startedAt - req.arrivedAt);
+}
+
 std::string AsyncRequestManager::lifecycleTimesJson(const AsyncRequest& req)
 {
     std::string s;
+    // dhu.3: queue_wait_ms (HTTP arrival to main-thread start) once the job
+    // has started; exec_ms (main-thread run time) once it has finished. A job
+    // cancelled while queued never started, so it has neither.
+    if (req.startedAt > 0 && req.arrivedAt > 0)
+        s += ",\"queue_wait_ms\":" + std::to_string((long long)qMax<qint64>(0, req.startedAt - req.arrivedAt));
+    if (req.startedAt > 0 && req.completedAt > 0)
+        s += ",\"exec_ms\":" + std::to_string((long long)qMax<qint64>(0, req.completedAt - req.startedAt));
     if (req.cancelRequestedAt > 0)
         s += ",\"cancel_requested_at\":\"" + JsonStd::msecToIso((long long)req.cancelRequestedAt) + "\"";
     if (req.staleAt > 0)

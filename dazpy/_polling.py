@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 
 from ._client import DazClient
-from ._result import ExecutionResult
+from ._result import ExecutionResult, timing_ms
 from .exceptions import AsyncExecutionError, TimeoutError
 
 
@@ -49,6 +49,8 @@ def execute_long(
                 request_id=request_id,
                 success=True,
                 duration_ms=data.get("duration_ms", 0.0),
+                queue_wait_ms=timing_ms(data, "queue_wait_ms"),
+                exec_ms=timing_ms(data, "exec_ms"),
             )
         if status == "failed":
             raise AsyncExecutionError(data.get("error", "Async script failed"), request_id=request_id)

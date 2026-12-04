@@ -37,11 +37,12 @@ QString DzScriptServerPane::enqueueAsyncRequest(const QString& scriptText,
                                                 const QVariantMap& args,
                                                 const QString& idPrefix,
                                                 const QString& correlationId,
+                                                qint64 arrivedAtMs,
                                                 qint64& outSubmittedAt,
                                                 QString& outError)
 {
 	AsyncRequestManager::SubmitResult r = m_pAsyncMgr->submit(
-		scriptText, scriptFile, reportFile, args, idPrefix, correlationId);
+		scriptText, scriptFile, reportFile, args, idPrefix, correlationId, arrivedAtMs);
 	outSubmittedAt = r.submittedAt;
 	outError       = r.error;
 	if (!r.accepted) {
@@ -204,7 +205,10 @@ HttpResult DzScriptServerPane::handleExecuteRequest(const QByteArray& jsonBody, 
 			stdToQBA(vr.toErrorJson()));
 	}
 
+	QElapsedTimer execTimer;
+	execTimer.start();
 	const CapturedScriptRun run = runCapturedScript(scriptFile, scriptText, argsMap);
+	const qint64 execMs = execTimer.elapsed();
 	if (!run.loaded) {
 		m_metrics.recordRequest(false);
 		return HttpResult(400,
@@ -237,7 +241,9 @@ HttpResult DzScriptServerPane::handleExecuteRequest(const QByteArray& jsonBody, 
 	                                 success ? run.result : QVariant(),
 	                                 run.output,
 	                                 success ? QVariant() : QVariant(run.error),
-	                                 requestId);
+	                                 requestId,
+	                                 qMax<qint64>(0, dispatchedAtMs - acceptedAtMs),
+	                                 execMs);
 	return HttpResult(200, body.toUtf8());
 }
 
@@ -291,9 +297,11 @@ HttpResult DzScriptServerPane::handleRegistryExecuteRequest(
 	const QByteArray& scriptText,
 	const QByteArray& scriptId,
 	const QByteArray& requestBody,
-	const QByteArray& clientIP)
+	const QByteArray& clientIP,
+	qint64 acceptedAtMs)
 {
 	QTime   startTime   = QTime::currentTime();
+	const qint64 queueWaitMs = qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch() - acceptedAtMs);
 	QString clientIPStr = QString::fromUtf8(clientIP.constData(), clientIP.size());
 	QString scriptIdStr = QString::fromUtf8(scriptId.constData(), scriptId.size());
 	QString requestId   = MetricsCollector::generateRequestId();
@@ -307,8 +315,11 @@ HttpResult DzScriptServerPane::handleRegistryExecuteRequest(
 			argsMap = parsedBody.value("args").toMap();
 	}
 
+	QElapsedTimer execTimer;
+	execTimer.start();
 	const CapturedScriptRun run = runCapturedScript(
 		QString(), QString::fromUtf8(scriptText.constData(), scriptText.size()), argsMap);
+	const qint64 execMs = execTimer.elapsed();
 	m_sceneRevision.fetchAndAddOrdered(1);  // the script may have changed anything
 	const bool success = run.success;
 
@@ -328,7 +339,7 @@ HttpResult DzScriptServerPane::handleRegistryExecuteRequest(
 		                  success ? run.result : QVariant(),
 		                  run.output,
 		                  success ? QVariant() : QVariant(run.error),
-		                  requestId).toUtf8());
+		                  requestId, queueWaitMs, execMs).toUtf8());
 }
 
 HttpResult buildQueuedResponse(const QString& requestId, qint64 submittedAt)
@@ -345,7 +356,8 @@ HttpResult DzScriptServerPane::handleAsyncExecuteEnqueue(
 	const QByteArray& jsonBody,
 	const QByteArray& clientIP,
 	int maxScriptLengthKB,
-	const QByteArray& correlationId)
+	const QByteArray& correlationId,
+	qint64 arrivedAtMs)
 {
 	QVariantMap body;
 	std::string parseErrDetail;
@@ -368,7 +380,7 @@ HttpResult DzScriptServerPane::handleAsyncExecuteEnqueue(
 		scriptText, scriptFile, body.value("reportFile").toString(),
 		body.value("args").toMap(), "execute",
 		QString::fromUtf8(correlationId.constData(), correlationId.size()),
-		submittedAt, enqueueError);
+		arrivedAtMs, submittedAt, enqueueError);
 
 	if (requestId.isEmpty())
 		return HttpResult(503, stdToQBA(ErrorResponse::build(
@@ -388,7 +400,8 @@ HttpResult DzScriptServerPane::handleAsyncScriptEnqueue(
 	const QByteArray& scriptBytes,
 	const QByteArray& scriptIdBytes,
 	const QByteArray& bodyBytes,
-	const QByteArray& correlationId)
+	const QByteArray& correlationId,
+	qint64 arrivedAtMs)
 {
 	QString scriptText = QString::fromUtf8(scriptBytes.constData(), scriptBytes.size());
 	QString scriptId   = QString::fromUtf8(scriptIdBytes.constData(), scriptIdBytes.size());
@@ -409,7 +422,7 @@ HttpResult DzScriptServerPane::handleAsyncScriptEnqueue(
 	QString requestId = enqueueAsyncRequest(
 		scriptText, QString(), reportFile, argsMap, "script",
 		QString::fromUtf8(correlationId.constData(), correlationId.size()),
-		submittedAt, enqueueError);
+		arrivedAtMs, submittedAt, enqueueError);
 
 	if (requestId.isEmpty())
 		return HttpResult(503, stdToQBA(ErrorResponse::build(
@@ -448,6 +461,7 @@ void DzScriptServerPane::processNextAsyncRequest()
 
 	m_pAsyncMgr->markRunning(id);
 	QTime wallClock = QTime::currentTime();
+	const qint64 queueWaitMs = m_pAsyncMgr->queueWaitMs(id);
 
 	const bool isRender = id.startsWith("rnd-");
 	if (isRender && m_pRenderProgress)
@@ -490,12 +504,12 @@ void DzScriptServerPane::processNextAsyncRequest()
 						outputFiles.append(path);
 				}
 			}
-			m_pRenderProgress->notifyCompleted(id, durationMs, outputFiles);
+			m_pRenderProgress->notifyCompleted(id, durationMs, outputFiles, queueWaitMs);
 		}
 		else
 			m_pRenderProgress->notifyFailed(id,
 				wasCancelled ? ErrorCode::JOB_CANCELLED : ErrorCode::SCRIPT_ERROR,
-				renderError.isEmpty() ? errorMsg : renderError, durationMs);
+				renderError.isEmpty() ? errorMsg : renderError, durationMs, queueWaitMs);
 	}
 
 	m_metrics.recordRequest(succeeded);

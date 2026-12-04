@@ -59,11 +59,13 @@ public:
     // outputFiles: the job's declared output files (its artifact manifest).
     // file_size_bytes is their summed size; when empty, the size of the path
     // stored by setOutputPath() (-1 if none was stored).
+    // queueWaitMs: time from submission to main-thread start; when >= 0 the
+    // event also carries queue_wait_ms and exec_ms (= durationMs) (dhu.3).
     void notifyCompleted(const QString& requestId, int durationMs,
-                         const QStringList& outputFiles);
+                         const QStringList& outputFiles, qint64 queueWaitMs = -1);
     // code: SCRIPT_ERROR for a failed render, JOB_CANCELLED for a cancelled one.
     void notifyFailed(const QString& requestId, ErrorCode code, const QString& error,
-                      int durationMs);
+                      int durationMs, qint64 queueWaitMs = -1);
 
     // Close all queues on server stop so SSE handler threads can exit.
     void stopAll();

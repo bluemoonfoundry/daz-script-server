@@ -29,7 +29,7 @@ from .exceptions import (
     StudioBusyError,
     TimeoutError,
 )
-from ._result import ExecutionResult
+from ._result import ExecutionResult, timing_ms
 from ._version import (
     VersionCheck,
     VersionTracker,
@@ -198,6 +198,8 @@ def _map_response(resp: _HTTPResponse, script: str = "") -> ExecutionResult:
         success=True,
         error="",
         duration_ms=data.get("duration_ms", 0.0),
+        queue_wait_ms=timing_ms(data, "queue_wait_ms"),
+        exec_ms=timing_ms(data, "exec_ms"),
     )
 
 

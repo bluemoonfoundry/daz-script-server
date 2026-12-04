@@ -242,7 +242,7 @@ ExecuteScriptHandler::ExecuteScriptHandler(DzScriptServerPane* pane, int queueTi
 
 void ExecuteScriptHandler::handle(HttpContext& ctx)
 {
-    const qint64 acceptedAtMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 acceptedAtMs = ctx.arrivedAtMs > 0 ? ctx.arrivedAtMs : QDateTime::currentMSecsSinceEpoch();
     const QByteArray body = stdToQBA(ctx.body), ip = stdToQBA(ctx.remoteAddr);
     callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [body, ip, acceptedAtMs](DzScriptServerPane* pane) {
         return pane->handleExecuteRequest(body, ip, acceptedAtMs);
@@ -294,10 +294,11 @@ void ScriptExecuteHandler::handle(HttpContext& ctx)
         return;
     }
 
+    const qint64 acceptedAtMs = ctx.arrivedAtMs > 0 ? ctx.arrivedAtMs : QDateTime::currentMSecsSinceEpoch();
     const QByteArray script = stdToQBA(scriptText), scriptId = stdToQBA(ctx.urlMatch);
     const QByteArray body = stdToQBA(ctx.body), ip = stdToQBA(ctx.remoteAddr);
-    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [script, scriptId, body, ip](DzScriptServerPane* pane) {
-        return pane->handleRegistryExecuteRequest(script, scriptId, body, ip);
+    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [script, scriptId, body, ip, acceptedAtMs](DzScriptServerPane* pane) {
+        return pane->handleRegistryExecuteRequest(script, scriptId, body, ip, acceptedAtMs);
     }, /*checkBusy=*/false);
 }
 
@@ -321,16 +322,17 @@ void AsyncExecuteHandler::handle(HttpContext& ctx)
     // cancellation impossible while Daz is busy.
     QByteArray clientIPBytes(ctx.remoteAddr.c_str(), (int)ctx.remoteAddr.size());
     HttpResult result = m_pPane->handleAsyncExecuteEnqueue(
-        bodyBytes, clientIPBytes, m_maxScriptLengthKB, corrBytes);
+        bodyBytes, clientIPBytes, m_maxScriptLengthKB, corrBytes, ctx.arrivedAtMs);
     ctx.respond(result.first, result.second);
 #else
     // Qt 4's JsonStd parser uses QScriptEngine, so Studio 4 must retain the
     // main-thread crossing even though Studio 6 can enqueue directly.
     const QByteArray clientIPBytes = stdToQBA(ctx.remoteAddr);
     const int maxKB = m_maxScriptLengthKB;
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
     callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(),
-        [bodyBytes, clientIPBytes, maxKB, corrBytes](DzScriptServerPane* pane) {
-            return pane->handleAsyncExecuteEnqueue(bodyBytes, clientIPBytes, maxKB, corrBytes);
+        [bodyBytes, clientIPBytes, maxKB, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+            return pane->handleAsyncExecuteEnqueue(bodyBytes, clientIPBytes, maxKB, corrBytes, arrivedAtMs);
         });
 #endif
 }
@@ -357,12 +359,13 @@ void AsyncScriptHandler::handle(HttpContext& ctx)
     QByteArray corrBytes(ctx.correlationId.c_str(), (int)ctx.correlationId.size());
 #if DAZ_SDK_MAJOR_VERSION >= 6
     HttpResult result = m_pPane->handleAsyncScriptEnqueue(
-        scriptBytes, scriptIdBytes, bodyBytes, corrBytes);
+        scriptBytes, scriptIdBytes, bodyBytes, corrBytes, ctx.arrivedAtMs);
     ctx.respond(result.first, result.second);
 #else
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
     callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(),
-        [scriptBytes, scriptIdBytes, bodyBytes, corrBytes](DzScriptServerPane* pane) {
-            return pane->handleAsyncScriptEnqueue(scriptBytes, scriptIdBytes, bodyBytes, corrBytes);
+        [scriptBytes, scriptIdBytes, bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+            return pane->handleAsyncScriptEnqueue(scriptBytes, scriptIdBytes, bodyBytes, corrBytes, arrivedAtMs);
         });
 #endif
 }
@@ -422,8 +425,9 @@ RenderHandler::RenderHandler(DzScriptServerPane* pane) : m_pPane(pane) {}
 void RenderHandler::handle(HttpContext& ctx)
 {
     const QByteArray bodyBytes = stdToQBA(ctx.body), corrBytes = stdToQBA(ctx.correlationId);
-    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes](DzScriptServerPane* pane) {
-        return pane->handleAsyncRenderEnqueue(bodyBytes, corrBytes);
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
+    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+        return pane->handleAsyncRenderEnqueue(bodyBytes, corrBytes, arrivedAtMs);
     });
 }
 
@@ -432,8 +436,9 @@ RenderBatchHandler::RenderBatchHandler(DzScriptServerPane* pane) : m_pPane(pane)
 void RenderBatchHandler::handle(HttpContext& ctx)
 {
     const QByteArray bodyBytes = stdToQBA(ctx.body), corrBytes = stdToQBA(ctx.correlationId);
-    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes](DzScriptServerPane* pane) {
-        return pane->handleAsyncRenderBatchEnqueue(bodyBytes, corrBytes);
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
+    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+        return pane->handleAsyncRenderBatchEnqueue(bodyBytes, corrBytes, arrivedAtMs);
     });
 }
 
@@ -442,8 +447,9 @@ RenderAnimationHandler::RenderAnimationHandler(DzScriptServerPane* pane) : m_pPa
 void RenderAnimationHandler::handle(HttpContext& ctx)
 {
     const QByteArray bodyBytes = stdToQBA(ctx.body), corrBytes = stdToQBA(ctx.correlationId);
-    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes](DzScriptServerPane* pane) {
-        return pane->handleAsyncRenderAnimationEnqueue(bodyBytes, corrBytes);
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
+    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+        return pane->handleAsyncRenderAnimationEnqueue(bodyBytes, corrBytes, arrivedAtMs);
     });
 }
 
