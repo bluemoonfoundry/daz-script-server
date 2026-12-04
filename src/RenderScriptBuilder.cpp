@@ -38,6 +38,35 @@ static const char* requireRenderOutputJs =
     " + \" (is the folder writable?)\");\n"
     "  }\n";
 
+// Lists the Iray canvas EXRs a render to path wrote (dhu.22). Studio writes
+// each canvas to <dir>/<base>_canvases/<base>-<name>-<type>.exr (confirmed
+// live; dazpy/_render.py canvas_output_paths uses the same convention) and
+// scripts can't query that path, so derive it from the canvas definitions and
+// keep the files that exist. Never throws: canvases are extra.
+static const char* canvasOutputsJs =
+    "  function _canvasOutputs(path) {\n"
+    "    var out = [];\n"
+    "    try {\n"
+    "      var objs = App.getRenderMgr().getRenderElementObjects() || [], h = null;\n"
+    "      for (var i = 0; i < objs.length; i++)\n"
+    "        if (objs[i] && objs[i].className() == \"DzIrayPropertyHolder\") { h = objs[i]; break; }\n"
+    "      if (!h || !h.renderToCanvases) return out;\n"
+    "      var p = String(path), cut = Math.max(p.lastIndexOf(\"/\"), p.lastIndexOf(\"\\\\\"));\n"
+    "      var sep = cut >= 0 ? p.charAt(cut) : \"/\";\n"
+    "      var dir = cut >= 0 ? p.substring(0, cut + 1) : \"\";\n"
+    "      var file = p.substring(cut + 1), dot = file.lastIndexOf(\".\");\n"
+    "      var base = dot >= 0 ? file.substring(0, dot) : file;\n"
+    "      for (var c = 0; c < h.getNumCanvasDefinitions(); c++) {\n"
+    "        var def = h.getCanvasDefinition(c);\n"
+    "        if (!def) continue;\n"
+    "        var name = String(def.name), type = String(def.canvasTypeToString(def.canvasType));\n"
+    "        var exr = dir + base + \"_canvases\" + sep + base + \"-\" + name + \"-\" + type + \".exr\";\n"
+    "        if (new DzFileInfo(exr).exists()) out.push({path: exr, name: name, type: type});\n"
+    "      }\n"
+    "    } catch (e) {}\n"
+    "    return out;\n"
+    "  }\n";
+
 } // namespace
 
 // Reads an optional "iray_samples" field from a request object. Absent → keeps
@@ -306,10 +335,12 @@ QString buildRenderScript(
     // renderFinished(true) also fires for a render that couldn't write its
     // file (alaz: unmapped drive, viewport engine), so check the output.
     script += requireRenderOutputJs;
+    script += canvasOutputsJs;
     script +=
         "  if (renderSucceeded === true) _requireRenderOutput(outputPath);\n"
+        "  var canvasPaths = renderSucceeded === true ? _canvasOutputs(outputPath) : [];\n"
         "  return {success: renderSucceeded === true, output_path: outputPath, engine: engineReadback,"
-        " iray_samples: irayReadback};\n"
+        " iray_samples: irayReadback, canvas_paths: canvasPaths};\n"
         "})();\n";
 
     return script;

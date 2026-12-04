@@ -120,7 +120,7 @@ public:
     //
     // A job's artifacts are exactly its output manifest: outputs declared in
     // its report file ("output"/"manifest" events) plus, for render jobs, the
-    // output_path/output_paths its result returned. Each manifest entry has a
+    // output_path/output_paths/canvas_paths its result returned. Each manifest entry has a
     // stable "artifact_id" (its position) and a "url". Nothing outside the
     // manifest can be looked up, so no client-supplied path is ever opened.
     enum ArtifactLookup { ARTIFACT_FOUND, ARTIFACT_JOB_NOT_FOUND, ARTIFACT_NOT_DECLARED };

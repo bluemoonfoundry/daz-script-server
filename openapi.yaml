@@ -587,7 +587,9 @@ paths:
         A job's artifacts are its output manifest: outputs declared in its
         `reportFile` (`output` / `manifest` events) and, for render jobs, the
         `output_path` / `output_paths` the render wrote (failed renders declare
-        nothing). Each entry gets file metadata read at request time.
+        nothing). A `/render` with Iray canvases on also declares each canvas
+        EXR it wrote (`kind` `canvas`, `label` the canvas type such as `Depth`).
+        Each entry gets file metadata read at request time.
         Records expire with the job (1 hour TTL).
       operationId: listArtifacts
       security:
@@ -2053,7 +2055,7 @@ components:
           description: Download path, `/artifacts/{id}/{artifact_id}`
         kind:
           type: string
-          description: Declared kind; render jobs use `render` (/render) and `frame` (/render/animation)
+          description: Declared kind; render jobs use `render` (/render), `canvas` (an Iray canvas EXR from /render; `label` is its type, `metadata.canvas_name` its name) and `frame` (/render/animation)
         label:
           type: string
         metadata:

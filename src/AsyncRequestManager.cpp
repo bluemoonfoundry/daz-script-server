@@ -485,6 +485,25 @@ void AsyncRequestManager::declareRenderOutputsLocked(AsyncRequest& req, const QV
         event.insert("metadata", metadata);
         applyReportEventLocked(req, event);
     }
+    // Iray canvas EXRs the /render script found next to the image (dhu.22):
+    // kind "canvas", label the canvas type ("Depth"), so a client on another
+    // machine can fetch a pass by type.
+    const QVariantList canvases = map.value("canvas_paths").toList();
+    for (int i = 0; i < canvases.size(); ++i) {
+        const QVariantMap canvas = canvases[i].toMap();
+        const QString path = canvas.value("path").toString();
+        if (path.isEmpty()) continue;
+        QVariantMap event;
+        event.insert("type", "output");
+        event.insert("path", path);
+        event.insert("kind", "canvas");
+        event.insert("label", canvas.value("type").toString());
+        QVariantMap metadata;
+        metadata.insert("canvas_name", canvas.value("name").toString());
+        metadata.insert("canvas_type", canvas.value("type").toString());
+        event.insert("metadata", metadata);
+        applyReportEventLocked(req, event);
+    }
 }
 
 AsyncRequestManager::ArtifactLookup AsyncRequestManager::findArtifact(

@@ -6,6 +6,13 @@ All notable changes to DazScript Server are documented here.
 
 ### Added
 
+- `GET /artifacts/{id}` lists the Iray canvas EXRs a `/render` (or
+  `/render/batch` variant) wrote, not only the main image: with canvases on,
+  each `<dir>/<base>_canvases/<base>-<name>-<type>.exr` that exists becomes an
+  artifact with `kind` `canvas`, `label` the canvas type (`Depth`, `Normal`,
+  ...) and `metadata.canvas_name`. The render result carries the same list as
+  `canvas_paths`. A client on another machine can now download the passes.
+  (daz-mcp-server-dhu.22)
 - `queue_wait_ms` and `exec_ms` on script and job results, so a slow call can
   be told apart as main-thread contention or script runtime. `queue_wait_ms`
   runs from the HTTP request's arrival (for async jobs and renders, the submit
