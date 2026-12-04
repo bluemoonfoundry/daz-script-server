@@ -28,6 +28,45 @@ All notable changes to DazScript Server are documented here.
   `facing_yaw()` / `clamped_yaw()` turn cards toward the camera, optionally
   limited to ±N° (default 25) around each card's base heading.
   (daz-mcp-server-dhu.7)
+- dazpy `impostor` module: billboard cards and Iray impostor bakes for
+  background crowds. `create_billboard()` adds a one-face quad (feet at its
+  origin, facing +Z) with a native Iray Uber material (`new
+  DzUberIrayMaterial()`, no dialog) whose Base Color and Cutout Opacity read
+  one RGBA image. `bake_impostor()` renders a figure and everything under it
+  with Iray on a transparent background from 1, 4 or 8 angles through a
+  temporary 200 mm camera, feet on the tile's bottom edge so each tile maps
+  1:1 onto a card of `frame.width_cm` × `frame.height_cm`; the dome is hidden
+  for the bake and restored, the camera removed and the viewport camera put
+  back, even on failure. Optional `make_cards` and `remove_source` (removes
+  the figure with its fitted items). Pure helpers: `impostor_frame()`,
+  `tile_angles()`, `tile_filename()`, `pick_tile()`. (daz-mcp-server-dhu.9)
+- dazpy `crowd_scene` module: `build_instanced_crowd()` places crowd members
+  (`CrowdMember`: position, yaw, scale) with one `DzInstanceGroupNode` per
+  distinct source (a baked card or low-poly figure), spreads members evenly
+  over the sources in a seeded order and adds seeded yaw/scale jitter. Each
+  source stays visible as one member (instances of a hidden node don't render
+  in Iray), and the whole crowd goes under one group node; `remove_crowd()`
+  takes it out again (script-added nodes leave no undo item). 30 cards from 3
+  sources build in under 0.3 s and import into Iray as 60 triangles and 3
+  textures, against ~272k–3M triangles and 39 textures for one real Genesis 9.
+  (daz-mcp-server-dhu.10)
+- dazpy `crowd_scene.orient_crowd()`: turns every card and instance item in a
+  crowd to face a camera position around Y only (real figures stay put); run
+  it again after the camera moves. (daz-mcp-server-dhu.11)
+
+### Fixed
+
+- dazpy `impostor`: removing a baked source (`remove_source=True`) and
+  `crowd_scene.remove_crowd()` use Studio's own Delete action on the selected
+  root. `Scene.removeNode()` from a script took 40-90 s per figure-level node
+  in 4.24 (a Genesis 9 with fitted items 3.5 minutes); the action removes the
+  whole tree in 0.1 s with no dialog, and a crowd of 639 nodes with two real
+  figures in 4 s. The selection is put back; without the action it falls back
+  to removing node by node, bones excepted. (daz-mcp-server-dhu.11)
+- dazpy `impostor.create_billboard()`: the card's Base Color map was never
+  set, because `findProperty()` matches names and Base Color's name is
+  "Diffuse Color". Properties are now looked up by their UI label.
+  (daz-mcp-server-dhu.11)
 
 ## [2.19.0] - 2026-12-02
 
