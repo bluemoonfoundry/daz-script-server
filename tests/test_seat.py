@@ -123,7 +123,7 @@ class FindSeatSurfaceTests(unittest.TestCase):
     def test_to_dict(self):
         d = find_seat_surface(chair()).to_dict()
         self.assertEqual(set(d), {"height", "center", "area", "band", "prop_bottom", "prop_top",
-                                  "back_direction", "cells", "cell", "thickness"})
+                                  "back_direction", "cells", "cell", "thickness", "yaw"})
 
 
 # ── figure side ───────────────────────────────────────────────────────────────
@@ -486,6 +486,36 @@ class SeatSpotTests(unittest.TestCase):
                     back = find_seat_surface(deep_back_sofa(arm_inner, shift)).back_direction
                     angle = math.degrees(math.atan2(back[1], back[0]))
                     self.assertLess(abs(angle), 5.0)
+
+    def test_turned_sofa_back_direction_and_seats(self):
+        # The sofa turned about Y, as DAZ Studio turns a node: on a world-axis
+        # grid the back direction was 5-40 degrees off (dhu.33).
+        upright = find_seat_surface(deep_back_sofa())
+        for yaw in (10.0, 30.0, 45.0, 60.0, 90.0, -135.0):
+            with self.subTest(yaw=yaw):
+                c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+                turned = [(x * c + z * s, y, -x * s + z * c) for x, y, z in deep_back_sofa()]
+                surface = find_seat_surface(turned, yaw=yaw)
+                self.assertEqual(surface.yaw, yaw)
+                bx, bz = surface.back_direction
+                self.assertAlmostEqual(bx, c, delta=0.03)  # the sofa's +X, turned
+                self.assertAlmostEqual(bz, -s, delta=0.03)
+                self.assertAlmostEqual(surface.height, 47.0, delta=1.0)
+                seats = surface.seats((-c, s))  # facing away from the back
+                self.assertEqual(len(seats), 3)
+                for seat, z in zip(seats, (61.0, 0.0, -61.0)):
+                    self.assertAlmostEqual(surface.to_frame(*seat.center)[1], z, delta=5.0)  # along the sofa
+                    self.assertIsNotNone(surface.height_at(*seat.center))
+                self.assertAlmostEqual(surface.rear_edge((c, -s)), upright.rear_edge((1.0, 0.0)), delta=4.0)
+
+    def test_sit_on_reads_the_seat_in_the_turned_prop_frame(self):
+        yaw = 30.0
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        turned = [(x * c + z * s, y, -x * s + z * c) for x, y, z in deep_back_sofa()]
+        result = SitOnTests().sit(turned, _FakeScene(prop_yaw=yaw))
+        self.assertTrue(result.plan.against_back)
+        self.assertAlmostEqual(result.yaw_degrees, yaw - 90.0)  # facing the sofa's -X, turned
+        self.assertEqual(result.plan.seat_count, 3)
 
     def test_cushion_seams_split_the_seats(self):
         surface = find_seat_surface(cushion_sofa(3))

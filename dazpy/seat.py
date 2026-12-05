@@ -120,9 +120,10 @@ class SeatSurface:
 
     Attributes:
         height: Surface height (y) at :attr:`center`, in world cm.
-        center: Middle of the surface's floor area, with ``y = height``.
+        center: Middle of the surface's floor area, with ``y = height``, in world cm.
         heights: Height map: top vertex height per floor-plan cell
-            (``(floor(x / cell), floor(z / cell))``).
+            (``(floor(x / cell), floor(z / cell))``) in the prop's frame:
+            world ``(x, z)`` turned by ``-yaw`` about Y (see :meth:`to_frame`).
         cell: Cell size of :attr:`heights`, in cm.
         area: Floor area the surface covers, in cm2.
         band: The histogram band ``(low, high)`` that picked the surface.
@@ -135,6 +136,8 @@ class SeatSurface:
         thickness: Median depth from the top to the underside over interior
             cells, in cm (a mattress, a cushion over its seat pan), or ``None``
             when the surface is a single sheet with nothing under it.
+        yaw: The prop's Y rotation, in degrees, that the :attr:`heights` grid
+            is aligned with. Every method takes and returns world coordinates.
     """
 
     height: float
@@ -147,6 +150,15 @@ class SeatSurface:
     prop_top: float = 0.0
     back_direction: tuple[float, float] | None = None
     thickness: float | None = None
+    yaw: float = 0.0
+
+    def to_frame(self, x: float, z: float) -> tuple[float, float]:
+        """World floor point ``(x, z)`` in the prop's frame, the one :attr:`heights` is gridded in."""
+        return _to_frame(x, z, self.yaw)
+
+    def from_frame(self, x: float, z: float) -> tuple[float, float]:
+        """A floor point or direction in the prop's frame, back in world ``(x, z)``."""
+        return _to_frame(x, z, -self.yaw)
 
     @property
     def penetration_depth(self) -> float:
@@ -163,7 +175,7 @@ class SeatSurface:
 
     def height_at(self, x: float, z: float) -> float | None:
         """Surface height above floor point ``(x, z)``, or ``None`` off the surface."""
-        return self.heights.get(_cell_of(x, z, self.cell))
+        return self.heights.get(_cell_of(*self.to_frame(x, z), self.cell))
 
     def is_interior(self, x: float, z: float) -> bool:
         """Whether ``(x, z)`` is over the surface and so are its four neighbouring cells.
@@ -172,7 +184,7 @@ class SeatSurface:
         holds whatever hangs just past the edge (calves below the front of a
         chair), so penetration is measured over interior cells only.
         """
-        return _interior(self.heights, _cell_of(x, z, self.cell))
+        return _interior(self.heights, _cell_of(*self.to_frame(x, z), self.cell))
 
     def rear_edge(
         self,
@@ -196,8 +208,8 @@ class SeatSurface:
         direction = direction or self.back_direction
         if direction is None:
             return None
-        dx, dz = direction
-        cx, cz = origin if origin is not None else (self.center[0], self.center[2])
+        dx, dz = self.to_frame(*direction)
+        cx, cz = self.to_frame(*(origin if origin is not None else (self.center[0], self.center[2])))
         rows: dict[int, list[float]] = {}
         for i, k in self.heights:
             ox, oz = (i + 0.5) * self.cell - cx, (k + 0.5) * self.cell - cz
@@ -241,9 +253,9 @@ class SeatSurface:
         ``max(1, floor(width / seat_width))`` seats. A chair has one seat, a
         three-cushion sofa three, a 190 cm bed sat on from its side three.
         """
-        fx, fz = forward
+        fx, fz = self.to_frame(*forward)
         lx, lz = fz, -fx  # the seated figure's left (Genesis faces +Z, its left is +X)
-        cx, _, cz = self.center
+        cx, cz = self.to_frame(self.center[0], self.center[2])
         cell = self.cell
         columns: dict[int, list[float]] = {}
         for (i, k), h in self.heights.items():
@@ -273,7 +285,7 @@ class SeatSurface:
             step = (hi - lo) / n
             spots.extend((lo + (s + 0.5) * step, lo + s * step, lo + (s + 1) * step) for s in range(n))
         spots.sort(key=lambda spot: -spot[0])
-        return [Seat(index=n, center=(cx + lx * u, cz + lz * u), offset=u, span=(lo, hi))
+        return [Seat(index=n, center=self.from_frame(cx + lx * u, cz + lz * u), offset=u, span=(lo, hi))
                 for n, (u, lo, hi) in enumerate(spots)]
 
     def seat_point(self, pelvis_clearance: float = 0.0, rear_reach: float | None = None) -> Point:
@@ -293,7 +305,7 @@ class SeatSurface:
             t = max(0.0, rear - rear_reach)
             x += self.back_direction[0] * t
             z += self.back_direction[1] * t
-        height = _height_near(self.heights, x, z, self.cell)
+        height = _height_near(self.heights, *self.to_frame(x, z), self.cell)
         return (x, height + pelvis_clearance, z)
 
     def to_dict(self) -> dict:
@@ -308,6 +320,7 @@ class SeatSurface:
             "cells": len(self.heights),
             "cell": self.cell,
             "thickness": self.thickness,
+            "yaw": self.yaw,
         }
 
 
@@ -359,6 +372,20 @@ class FitCheck:
 
 def _cell_of(x: float, z: float, cell: float) -> Cell:
     return (math.floor(x / cell), math.floor(z / cell))
+
+
+def _to_frame(x: float, z: float, yaw: float) -> tuple[float, float]:
+    """Floor point ``(x, z)`` turned by ``-yaw`` degrees about Y: world into the frame of a prop turned *yaw*.
+
+    The inverse of DAZ Studio's Y rotation (see :func:`_turn_and_move`).
+    Rounded to 1e-6 cm, so a quarter turn (cos 90 = 6e-17) does not push a
+    vertex lying on a cell boundary into the cell beside it.
+    """
+    if yaw == 0.0:
+        return (x, z)
+    a = math.radians(yaw)
+    c, s = math.cos(a), math.sin(a)
+    return (round(x * c - z * s, 6), round(x * s + z * c, 6))
 
 
 def _interior(heights: dict[Cell, float], c: Cell) -> bool:
@@ -421,6 +448,7 @@ def find_seat_surface(
     vertices: Iterable[Sequence[float]],
     *,
     footprint: tuple[float, float, float, float] | None = None,
+    yaw: float = 0.0,
     bin_size: float = BIN_CM,
     cell: float = CELL_CM,
     min_height: float = MIN_SEAT_HEIGHT_CM,
@@ -434,6 +462,10 @@ def find_seat_surface(
         footprint: Optional ``(min_x, min_z, max_x, max_z)``: only vertices
             above this floor rectangle count (one seat of several props
             merged in one node, say).
+        yaw: The prop's Y rotation, in degrees. The floor-plan grid is laid
+            out along the prop's own axes: on a grid along the world axes, a
+            turned sofa's seat outline takes in a wedge of its diagonal
+            backrest at one end and the back direction leans that way.
         bin_size: Height-band width, in cm.
         cell: Floor-plan cell size, in cm.
         min_height: Bands lower than this above the prop's bottom are skipped.
@@ -445,7 +477,11 @@ def find_seat_surface(
         The :class:`SeatSurface`, or ``None`` when no band is wide enough
         (no vertices, a pole, a wall).
     """
-    points = [(float(p[0]), float(p[1]), float(p[2])) for p in vertices if _in_footprint(p, footprint)]
+    points = []
+    for p in vertices:
+        if _in_footprint(p, footprint):
+            x, z = _to_frame(float(p[0]), float(p[2]), yaw)
+            points.append((x, float(p[1]), z))
     if not points:
         return None
     bottom = min(p[1] for p in points)
@@ -531,18 +567,21 @@ def find_seat_surface(
         cx = sum((i + 0.5) * cell for i, _ in heights) / len(heights)
         cz = sum((k + 0.5) * cell for _, k in heights) / len(heights)
         height = _height_near(heights, cx, cz, cell)
+        back = _back_direction(tall, (i_lo, i_hi, k_lo, k_hi), cx, cz, cell)
+        wx, wz = _to_frame(cx, cz, -yaw)
 
         return SeatSurface(
             height=height,
-            center=(cx, height, cz),
+            center=(wx, height, wz),
             heights=heights,
             cell=cell,
             area=len(heights) * cell_area,
             band=(band_low, band_high),
             prop_bottom=bottom,
             prop_top=top,
-            back_direction=_back_direction(tall, (i_lo, i_hi, k_lo, k_hi), cx, cz, cell),
+            back_direction=None if back is None else _to_frame(*back, -yaw),
             thickness=thickness,
+            yaw=yaw,
         )
 
     # The seat is the widest flat band with something rising beside it (a
@@ -1202,13 +1241,13 @@ def _sit_on(
 ) -> SitResult:
     from ._interaction_recipes import build_sit_recipe
 
-    surface = find_seat_surface(prop_vertices(scene, prop), footprint=footprint)
+    prop_yaw = (scene.resolve_node(prop).local_euler or (0.0, 0.0, 0.0))[1]
+    surface = find_seat_surface(prop_vertices(scene, prop), footprint=footprint, yaw=prop_yaw)
     if surface is None:
         raise ValueError(f"no seat surface found on {prop!r}: no flat band wide enough to sit on")
     pelvis_bone = _recipe_pelvis_bone(scene, figure)
     skeleton = scene.find_skeleton_by_label(figure)
     rx, figure_yaw, rz = skeleton.local_euler or (0.0, 0.0, 0.0)
-    prop_yaw = (scene.resolve_node(prop).local_euler or (0.0, 0.0, 0.0))[1]
     verts, pelvis = figure_vertices(scene, figure, pelvis_bone)
     plans = plan_sit(surface, verts, pelvis, figure_yaw=figure_yaw, prop_yaw=prop_yaw, turn=turn,
                      seat=seat, near=near, max_gap=max_gap, max_penetration=max_penetration)

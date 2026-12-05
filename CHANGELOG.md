@@ -141,6 +141,13 @@ All notable changes to DazScript Server are documented here.
   count and its mirror image not, turning the back 43 degrees off. An arm
   matched by its mirror one cell further out on the other side is now left out.
   (daz-mcp-server-dhu.29)
+  On a prop turned about Y the seat grid now follows the prop's own axes
+  (`find_seat_surface(..., yaw=)`, which `sit_on` passes from the prop's Y
+  rotation; `SeatSurface.yaw`, `to_frame()` and `from_frame()`): on a grid along
+  the world axes, the outline of a turned sofa's seat took in a wedge of its
+  diagonal backrest and the back direction came out 5-40 degrees off, more than
+  `snap_direction` corrects. It is now within 1.3 degrees at any turn, the same
+  as unturned. (daz-mcp-server-dhu.33)
 
 ### Fixed
 
