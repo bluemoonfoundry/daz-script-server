@@ -13,7 +13,8 @@ under the pelvis rather than one flat number.
 
 :func:`fit_check` measures a seated figure against that surface: the gap
 between the lowest skin under the pelvis and the surface, and how deep any
-figure vertex sinks into it.
+figure vertex sinks into it. :func:`merge_worn_fit` adds what the figure
+wears (a coat or gown can sink further than the skin).
 
 :func:`plan_sit` works out, offline, which way a figure in a sitting pose
 should face and where its pelvis goes. :func:`sit_on` does it all against a
@@ -380,6 +381,14 @@ class FitCheck:
             dangles. ``None`` when the floor is not checked.
         lowest_node: Label of the node that holds the lowest point (the
             figure, or the shoes it wears), when known.
+        clothing_checked: Penetration and obstacle counts include what the
+            figure wears (:func:`merge_worn_fit`), not the skin only.
+        penetrating_node: With :attr:`clothing_checked`, the label of the
+            node that sinks deepest (the figure or an item it wears);
+            ``None`` when nothing sinks in.
+        obstacle_node: With :attr:`clothing_checked`, the label of the node
+            with the most vertices inside the rest of the prop; ``None``
+            when there are none.
 
     The floor does not count toward :attr:`passed`, which is about the seat:
     a prop off the ground (a swing) has no floor under it. See
@@ -396,6 +405,9 @@ class FitCheck:
     floor: float | None = None
     floor_gap: float | None = None
     lowest_node: str | None = None
+    clothing_checked: bool = False
+    penetrating_node: str | None = None
+    obstacle_node: str | None = None
 
     @property
     def gap_ok(self) -> bool:
@@ -443,6 +455,9 @@ class FitCheck:
             "floor_gap": self.floor_gap,
             "floor_ok": self.floor_ok,
             "lowest_node": self.lowest_node,
+            "clothing_checked": self.clothing_checked,
+            "penetrating_node": self.penetrating_node,
+            "obstacle_node": self.obstacle_node,
         }
 
 
@@ -898,6 +913,35 @@ def fit_check(
         floor=floor,
         floor_gap=None if floor is None or lowest is None else lowest - floor,
     )
+
+
+def merge_worn_fit(skin: FitCheck, figure: str, worn: Iterable[tuple[str, FitCheck]]) -> FitCheck:
+    """Fold the fit checks of what a figure wears into its skin's.
+
+    Each worn item is checked like the skin (:func:`fit_check` with the same
+    pelvis, surface and limits). The result keeps the skin's pelvis gap and
+    floor (clothing between buttocks and seat is not a gap, and the floor is
+    checked separately), takes the deepest penetration, sums the penetrating
+    and obstacle vertices, and names the worst node for each (see
+    :attr:`FitCheck.penetrating_node`).
+
+    Args:
+        skin: The figure's own fit check.
+        figure: The figure's label, named when its skin is the worst.
+        worn: ``(label, fit check)`` of each item it wears.
+    """
+    deepest, deep_node = skin.penetration, figure if skin.penetration > 0 else None
+    most, most_node = skin.obstacle_vertices, figure if skin.obstacle_vertices else None
+    sinking, inside = skin.penetrating_vertices, skin.obstacle_vertices
+    for label, fit in worn:
+        sinking += fit.penetrating_vertices
+        inside += fit.obstacle_vertices
+        if fit.penetration > deepest:
+            deepest, deep_node = fit.penetration, label
+        if fit.obstacle_vertices > most:
+            most, most_node = fit.obstacle_vertices, label
+    return replace(skin, penetration=deepest, penetrating_vertices=sinking, obstacle_vertices=inside,
+                   clothing_checked=True, penetrating_node=deep_node, obstacle_node=most_node)
 
 
 # ── planning a sit: facing and placement, offline ─────────────────────────────
@@ -1368,6 +1412,40 @@ def worn_lowest_point(scene: Any, figure: str) -> tuple[float, str] | None:
     return float(result["y"]), str(result["node"])
 
 
+_WORN_ITEMS_JS = """(function(){
+    var fig = %(find)s;
+    if (!fig) return null;
+    var items = [];
+    for (var i = 0; i < Scene.getNumNodes(); i++) {
+        var n = Scene.getNode(i);
+        if (!n || n === fig || n.inherits("DzBone") || typeof n.getFollowTarget !== "function") continue;
+        if (typeof n.isVisible === "function" && !n.isVisible()) continue;
+        var t = n.getFollowTarget();
+        if (t && t.elementID === fig.elementID) items.push({id: n.elementID, label: n.getLabel()});
+    }
+    return items;
+})()"""
+
+
+def worn_vertices(scene: Any, figure: str) -> list[tuple[str, list[Point]]]:
+    """World-space vertices of each visible item *figure* wears (clothing, shoes, hair that follow it), by label.
+
+    Items are read by elementID with :func:`prop_vertices` (each with the
+    nodes parented under it); items with no geometry are left out.
+    """
+    from ._script_builder import ScriptBuilder
+
+    node = scene.resolve_node(figure)
+    items = scene._client.execute(_WORN_ITEMS_JS % {"find": ScriptBuilder.find_node_expr(node._identifier)}).value
+    out: list[tuple[str, list[Point]]] = []
+    for item in items or ():
+        try:
+            out.append((str(item["label"]), prop_vertices(scene, str(item["id"]))))
+        except ValueError:  # no geometry (a group, an empty follower)
+            continue
+    return out
+
+
 def figure_vertices(scene: Any, figure: str, pelvis_bone: str = "pelvis") -> tuple[list[Point], Point]:
     """World-space figure vertices at the current frame, and the pelvis bone origin."""
     verts, bones = _figure_geometry(scene, figure, [pelvis_bone])
@@ -1415,6 +1493,7 @@ def sit_on(
     max_gap: float = MAX_PELVIS_GAP_CM,
     max_penetration: float = MAX_PENETRATION_CM,
     floor: float | None = None,
+    include_clothing: bool = False,
 ) -> SitResult:
     """Seat *figure* on *prop* and check the fit.
 
@@ -1433,6 +1512,8 @@ def sit_on(
        pelvis, not the legs, so heels under legs longer than the seat is high
        go through it. That is reported in ``fit.floor_gap`` and
        :attr:`SitResult.warnings`, not fixed and not counted in ``passed``.
+       With *include_clothing*, what the figure wears is checked against
+       the seat too (:func:`merge_worn_fit`).
 
     Calls retry a busy Studio for up to :data:`SIT_BUSY_WAIT_S` seconds
     (:meth:`~dazpy.DazClient.waiting_out_busy`).
@@ -1451,6 +1532,15 @@ def sit_on(
         max_penetration: fit_check penetration limit, in cm.
         floor: Floor height for the feet check. Default: the prop's bottom
             (:attr:`SeatSurface.prop_bottom`), where it stands.
+        include_clothing: Also check the visible items the figure wears
+            (:func:`worn_vertices`) for penetration into the seat and the
+            rest of the prop, so a thick coat, skirt or gown sinking into
+            the cushion fails the check; ``fit.penetrating_node`` and
+            ``fit.obstacle_node`` name the worst item. The placement is
+            still planned on the skin. Off by default: fitted clothes stay
+            within the limit, and reading every item costs a call per
+            20,000 vertices. Long hair through a backrest counts as an
+            obstacle too.
 
     Raises:
         ValueError: The prop has no surface wide enough to sit on, the figure
@@ -1460,7 +1550,8 @@ def sit_on(
     patient = getattr(scene._client, "waiting_out_busy", None)
     with patient(SIT_BUSY_WAIT_S) if patient is not None else contextlib.nullcontext():
         return _sit_on(scene, figure, prop, footprint=footprint, turn=turn, seat=seat, near=near,
-                       max_gap=max_gap, max_penetration=max_penetration, floor=floor)
+                       max_gap=max_gap, max_penetration=max_penetration, floor=floor,
+                       include_clothing=include_clothing)
 
 
 def _sit_on(
@@ -1475,6 +1566,7 @@ def _sit_on(
     max_gap: float,
     max_penetration: float,
     floor: float | None = None,
+    include_clothing: bool = False,
 ) -> SitResult:
     from ._interaction_recipes import build_sit_recipe
 
@@ -1509,6 +1601,11 @@ def _sit_on(
         floor = surface.prop_bottom
     fit = fit_check(verts, pelvis, surface, max_gap=max_gap, max_penetration=max_penetration, floor=floor,
                     forward=plan.forward)
+    if include_clothing:
+        worn = [(label, fit_check(item, pelvis, surface, max_gap=max_gap, max_penetration=max_penetration,
+                                  forward=plan.forward))
+                for label, item in worn_vertices(scene, figure)]
+        fit = merge_worn_fit(fit, figure, worn)
     if fit.floor_gap is not None:
         fit = replace(fit, lowest_node=figure)
         worn = worn_lowest_point(scene, figure)
@@ -1528,6 +1625,7 @@ __all__ = [
     "body_yaw",
     "find_seat_surface",
     "fit_check",
+    "merge_worn_fit",
     "pelvis_clearance",
     "plan_sit",
     "prop_vertices",
@@ -1537,4 +1635,5 @@ __all__ = [
     "overhang_reach",
     "snap_direction",
     "worn_lowest_point",
+    "worn_vertices",
 ]

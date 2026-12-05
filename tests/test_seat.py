@@ -295,6 +295,7 @@ class _FakeScene:
         self.offset = (0.0, 0.0, 0.0)
         self._client = _FakeClient(self)
         self.recipes = []
+        self.worn_reads = 0
         self.prop = _FakeNode((0.0, prop_yaw, 0.0), world_yaw=prop_world_yaw)
         self.skeleton = _FakeNode()
 
@@ -312,15 +313,96 @@ class _FakeScene:
 
 
 class SitOnTests(unittest.TestCase):
-    def sit(self, verts, scene=None, worn=None, **kwargs):
+    def sit(self, verts, scene=None, worn=None, clothes=None, **kwargs):
+        """*clothes* maps an item label to its vertices relative to the figure's skin (moved with it)."""
         import dazpy.seat as seat_mod
-        original = seat_mod.prop_vertices, seat_mod.worn_lowest_point
+        scene = scene or _FakeScene()
+        original = seat_mod.prop_vertices, seat_mod.worn_lowest_point, seat_mod.worn_vertices
         seat_mod.prop_vertices = lambda _scene, _prop: verts
         seat_mod.worn_lowest_point = lambda _scene, _figure: worn
+
+        def worn_vertices(_scene, _figure):
+            scene.worn_reads += 1
+            dx, dy, dz = scene.offset
+            return [(label, [(x + dx, y + dy, z + dz) for x, y, z in item])
+                    for label, item in (clothes or {}).items()]
+
+        seat_mod.worn_vertices = worn_vertices
         try:
-            return sit_on(scene or _FakeScene(), "G9", "Chair", **kwargs)
+            return sit_on(scene, "G9", "Chair", **kwargs)
         finally:
-            seat_mod.prop_vertices, seat_mod.worn_lowest_point = original
+            seat_mod.prop_vertices, seat_mod.worn_lowest_point, seat_mod.worn_vertices = original
+
+    def skirt(self, scene, thickness):
+        """A skirt hanging *thickness* cm under the seated figure's buttocks."""
+        return {"Skirt": [(x, y - thickness, z) for x, y, z in scene.figure]}
+
+    def test_clothing_is_not_read_by_default(self):
+        scene = _FakeScene()
+        result = self.sit(chair(seat=45), scene, clothes=self.skirt(scene, 3.0))
+        self.assertEqual(scene.worn_reads, 0)
+        self.assertTrue(result.passed)
+        self.assertFalse(result.fit.clothing_checked)
+        self.assertFalse(result.to_dict()["fit_check"]["clothing_checked"])
+
+    def test_thick_clothing_sinking_into_the_cushion_fails(self):
+        scene = _FakeScene()
+        result = self.sit(chair(seat=45), scene, clothes=self.skirt(scene, 3.0), include_clothing=True)
+        self.assertEqual(scene.worn_reads, 1)
+        self.assertTrue(result.fit.clothing_checked)
+        self.assertAlmostEqual(result.fit.penetration, 3.0, delta=0.6)
+        self.assertGreater(result.fit.penetrating_vertices, 0)
+        self.assertEqual(result.fit.penetrating_node, "Skirt")
+        self.assertFalse(result.passed)
+        d = result.to_dict()["fit_check"]
+        self.assertEqual(d["penetrating_node"], "Skirt")
+        self.assertTrue(d["clothing_checked"])
+
+    def test_fitted_clothing_within_the_limit_passes(self):
+        scene = _FakeScene()
+        result = self.sit(chair(seat=45), scene, clothes=self.skirt(scene, 0.5), include_clothing=True)
+        self.assertTrue(result.passed, result.fit)
+        self.assertLess(result.fit.penetration, 1.0)
+
+    def test_clothing_does_not_change_the_pelvis_gap(self):
+        scene = _FakeScene()
+        bare = self.sit(chair(seat=45), _FakeScene())
+        dressed = self.sit(chair(seat=45), scene, clothes=self.skirt(scene, 3.0), include_clothing=True)
+        self.assertAlmostEqual(dressed.fit.pelvis_gap, bare.fit.pelvis_gap)
+
+    def test_merging_worn_fits_takes_the_deepest_and_sums_the_counts(self):
+        from dazpy.seat import FitCheck, merge_worn_fit
+        skin = FitCheck(pelvis_gap=0.2, penetration=0.4, penetrating_vertices=0, obstacle_vertices=2,
+                        floor=0.0, floor_gap=1.5)
+        coat = FitCheck(pelvis_gap=-5.0, penetration=2.5, penetrating_vertices=7, obstacle_vertices=14)
+        shirt = FitCheck(pelvis_gap=None, penetration=0.1, penetrating_vertices=0, obstacle_vertices=1)
+        fit = merge_worn_fit(skin, "G9", [("Coat", coat), ("Shirt", shirt)])
+        self.assertEqual(fit.pelvis_gap, 0.2)  # the skin's: clothing between skin and seat is no gap
+        self.assertEqual(fit.penetration, 2.5)
+        self.assertEqual(fit.penetrating_vertices, 7)
+        self.assertEqual(fit.penetrating_node, "Coat")
+        self.assertEqual(fit.obstacle_vertices, 17)
+        self.assertEqual(fit.obstacle_node, "Coat")
+        self.assertEqual(fit.floor_gap, 1.5)
+        self.assertTrue(fit.clothing_checked)
+        self.assertFalse(fit.passed)
+
+    def test_merging_keeps_the_skin_as_the_worst_node_when_clothing_is_clear(self):
+        from dazpy.seat import FitCheck, merge_worn_fit
+        skin = FitCheck(pelvis_gap=0.0, penetration=0.6, penetrating_vertices=0, obstacle_vertices=3)
+        shirt = FitCheck(pelvis_gap=None, penetration=0.0, penetrating_vertices=0)
+        fit = merge_worn_fit(skin, "G9", [("Shirt", shirt)])
+        self.assertEqual(fit.penetrating_node, "G9")
+        self.assertEqual(fit.obstacle_node, "G9")
+        self.assertTrue(fit.passed)
+
+    def test_merging_with_nothing_worn(self):
+        from dazpy.seat import FitCheck, merge_worn_fit
+        skin = FitCheck(pelvis_gap=0.0, penetration=0.0, penetrating_vertices=0)
+        fit = merge_worn_fit(skin, "G9", [])
+        self.assertTrue(fit.clothing_checked)
+        self.assertIsNone(fit.penetrating_node)
+        self.assertIsNone(fit.obstacle_node)
 
     def test_floor_is_the_props_bottom(self):
         result = self.sit(chair(seat=45))

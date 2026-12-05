@@ -6,6 +6,16 @@ All notable changes to DazScript Server are documented here.
 
 ### Added
 
+- `sit_on(..., include_clothing=True)`: the post-sit fit check also reads the
+  visible items the figure wears (`worn_vertices()`, each item and its
+  children by elementID) and checks each against the seat and the rest of the
+  prop, so a thick coat, skirt or gown sinking into the cushion fails it.
+  `merge_worn_fit()` folds them in: the deepest penetration, summed
+  penetrating and obstacle vertices, and `fit.penetrating_node` /
+  `fit.obstacle_node` naming the worst node; the pelvis gap stays the
+  skin's, and placement is still planned on the skin. `FitCheck` gains
+  `clothing_checked`, `penetrating_node` and `obstacle_node`. Off by default.
+  (daz-mcp-server-dhu.30)
 - `DazScene.cull_offscreen(camera, margin=0.2, resolution=None, keep=())`
   and `DazScene.restore_culled(token=None)`: hide from the render every mesh
   or instance whose world bounding box lies entirely outside the camera's
@@ -171,6 +181,10 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- `export_geometry_frames()` (sync and async) retries a busy Studio inside
+  `waiting_out_busy()`, like `execute()`, so `sit_on()` no longer fails when
+  it reads the figure while a pose change re-fits its clothing.
+  (daz-mcp-server-dhu.30)
 - `POST /dialog/respond` no longer hangs when the button opens another modal
   dialog (seen live: a `DzBasicDialog` whose "Open" button calls
   `MessageBox.information`). The click used to run inside the HTTP call, and

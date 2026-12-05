@@ -284,8 +284,14 @@ class AsyncDazClient(_BaseClient):
         payload = geometry_frames_payload(
             frames, node, indices, surfaces, bones, resolution, scene_update,
             channels, values, vertices)
-        resp = await self._post("/geometry/frames", payload, timeout=timeout)
-        _raise_for_error(resp)
+
+        async def _do():
+            resp = await self._post("/geometry/frames", payload, timeout=timeout)
+            _raise_for_error(resp)
+            return resp
+
+        # Retries a busy Studio only inside waiting_out_busy, as the sync client does.
+        resp = await self._with_busy_retry(_do, False, 0.0)
         return parse_geometry_frames(resp.content, payload.get("bones", []))
 
     async def execute_registered(

@@ -468,8 +468,14 @@ class DazClient(_BaseClient):
         payload = geometry_frames_payload(
             frames, node, indices, surfaces, bones, resolution, scene_update,
             channels, values, vertices)
-        resp = self._post("/geometry/frames", payload, timeout=timeout)
-        _raise_for_error(resp)
+
+        def _do():
+            resp = self._post("/geometry/frames", payload, timeout=timeout)
+            _raise_for_error(resp)
+            return resp
+
+        # Retries a busy Studio only inside waiting_out_busy (it restores the frame, so a retry is safe).
+        resp = self._with_busy_retry(_do, False, 0.0)
         return parse_geometry_frames(resp.content, payload.get("bones", []))
 
     def execute_registered(
