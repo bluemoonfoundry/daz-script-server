@@ -50,11 +50,14 @@ All notable changes to DazScript Server are documented here.
   every button it offers, so a rule on a generic title can't answer a save
   prompt. A rule that fires 5 times in 10 s is paused (`paused` in the list)
   until re-added; at most 50 rules
-  (`409 DIALOG_RULE_LIMIT`). Every auto-click is logged, counted in
+  (`409 DIALOG_RULE_LIMIT`), title and button at most 256 characters each
+  (`400 INVALID_FIELD`). A queued click is dropped if the rule was removed,
+  replaced or paused, or the server stopped, before it ran. Every auto-click is logged, counted in
   `/metrics` as `dialog_auto_dismissed` and kept in the route's `recent`
   list. Rules and the switch are saved per major version, so DS4 and DS6
   keep separate lists, and settings export/import leaves them out. The pane
-  lists the rules with a Remove button. dazpy: `dialog_rules()`,
+  lists the rules with a Remove button, and the log names a protected rule
+  written into the settings by hand, which never fires. dazpy: `dialog_rules()`,
   `add_dialog_rule()`, `remove_dialog_rule()` on both clients.
   (daz-mcp-server-dhu.2)
 - dazpy `crowd` module: offline crowd placement math. `focus_zones()` splits

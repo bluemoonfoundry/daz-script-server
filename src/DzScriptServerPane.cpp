@@ -561,6 +561,7 @@ void DzScriptServerPane::stopServer()
 		m_modalSnapshot = ModalSnapshot();
 	}
 	m_modalBlocked.store(false);
+	m_pendingDismiss = PendingDismiss();   // a click queued before the stop must not run
 
 	teardownServer();
 
@@ -1195,8 +1196,14 @@ void DzScriptServerPane::runPendingAutoDismiss()
 {
 	const PendingDismiss p = m_pendingDismiss;
 	m_pendingDismiss = PendingDismiss();
-	if (!p.dialog || respondableModal() != p.dialog.data()
+	if (!m_bRunning || !p.dialog || respondableModal() != p.dialog.data()
 	    || p.dialog->windowTitle().trimmed() != p.title || !m_dialogRules.enabled())
+		return;
+	// The rule may have been removed, replaced or paused (an HTTP DELETE or
+	// POST, or the pane) between tryAutoDismiss() and this pass.
+	QString current;
+	if (!m_dialogRules.lookup(p.title, &current) || current != p.button
+	    || m_dialogRules.isPaused(p.title))
 		return;
 	QAbstractButton* button = findDialogButton(p.dialog.data(), p.button, nullptr);
 	if (!button) return;

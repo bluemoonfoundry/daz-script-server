@@ -42,6 +42,9 @@ class DialogRules {
 public:
 	static const int MAX_RULES = 50;
 	static const int AUDIT_SIZE = 20;
+	// Longest title or button a rule may hold (after trimming). Real dialog
+	// titles and labels are far shorter; this bounds QSettings and /dialog/rules.
+	static const int MAX_FIELD_CHARS = 256;
 	// A rule that auto-clicks PAUSE_CLICKS times within PAUSE_WINDOW_MS is
 	// paused (a dialog that reopens after every click would otherwise lock
 	// the person out). Re-adding the rule resumes it.
@@ -76,7 +79,7 @@ public:
 	bool enabled() const;
 	void setEnabled(bool on);   // persists; only the pane UI calls this
 
-	// Trims both fields. *why explains Protected / LimitReached / Invalid;
+	// Trims both fields; over MAX_FIELD_CHARS is Invalid. *why explains Protected / LimitReached / Invalid;
 	// *out receives the stored rule on Added / Replaced.
 	AddResult add(const QString& title, const QString& button, QString* why, DialogRule* out);
 	bool remove(const QString& title);   // persists; false when no rule had that title

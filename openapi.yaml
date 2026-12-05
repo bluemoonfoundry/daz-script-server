@@ -1705,8 +1705,12 @@ components:
       properties:
         title:
           type: string
+          description: Exact dialog title; trimmed, at most 256 characters.
+          maxLength: 256
         button:
           type: string
+          description: Exact button label; trimmed, at most 256 characters.
+          maxLength: 256
 
     DialogRuleAddResponse:
       type: object

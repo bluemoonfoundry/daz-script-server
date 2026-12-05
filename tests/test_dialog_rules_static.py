@@ -47,6 +47,32 @@ class TestDialogRulesStatic(unittest.TestCase):
         src = _read(os.path.join(SRC, "SettingsService.cpp"))
         self.assertNotIn("dialogAutoDismiss", src)
         self.assertNotIn("dialogRules", src)
+        # Enumerating keys or groups would sweep the Studio4/Studio6 groups
+        # (and with them the rules and the switch) into an export.
+        for call in ("allKeys", "childKeys", "childGroups"):
+            self.assertNotIn(call, src, f"SettingsService.cpp calls {call}()")
+
+    def test_rule_fields_are_length_capped(self):
+        header = _read(os.path.join(ROOT, "include", "DialogRules.h"))
+        self.assertIn("MAX_FIELD_CHARS = 256", header)
+        src = _read(DIALOG_RULES_CPP)
+        add = src[src.index("DialogRules::AddResult DialogRules::add("):]
+        add = add[:add.index("\n}\n")]
+        self.assertIn("MAX_FIELD_CHARS", add)
+
+    def test_pending_click_rechecks_rule_and_running(self):
+        """A rule removed, replaced or paused, or a server stopped, between
+        tryAutoDismiss() and the queued click must not click."""
+        src = _read(os.path.join(SRC, "DzScriptServerPane.cpp"))
+        start = src.index("void DzScriptServerPane::runPendingAutoDismiss()")
+        body = src[start:src.index("\n}\n", start)]
+        click = body.index("button->click()")
+        for check in ("m_bRunning", "m_dialogRules.lookup(p.title", "current != p.button",
+                      "m_dialogRules.isPaused(p.title)"):
+            self.assertIn(check, body[:click])
+        stop = src[src.index("void DzScriptServerPane::stopServer()"):]
+        stop = stop[:stop.index("\n}\n")]
+        self.assertIn("m_pendingDismiss = PendingDismiss()", stop)
 
     def test_scope_is_compile_time(self):
         src = _read(DIALOG_RULES_CPP)

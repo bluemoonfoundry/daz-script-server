@@ -110,10 +110,24 @@ void DialogRules::load(QStringList& outMessages)
 					                       "needs non-empty title and button").arg(i);
 					continue;
 				}
+				if (title.size() > MAX_FIELD_CHARS || button.size() > MAX_FIELD_CHARS) {
+					outMessages << QString("[DIALOG] skipped stored dialog rule %1: title or "
+					                       "button longer than %2 characters").arg(i).arg(MAX_FIELD_CHARS);
+					continue;
+				}
 				if (indexOf(title) >= 0 || m_rules.size() >= MAX_RULES) {
 					outMessages << QString("[DIALOG] skipped stored dialog rule %1 (\"%2\"): "
 					                       "duplicate title or over the limit").arg(i).arg(title);
 					continue;
+				}
+				// add() refuses these, so one here was written into the settings by
+				// hand. Keep it (so it can be seen and removed) but say it is inert:
+				// tryAutoDismiss() checks protectedReason() before every click.
+				const QString reason = protectedReason(title, button);
+				if (!reason.isEmpty()) {
+					outMessages << QString("[DIALOG] stored dialog rule %1 (\"%2\") is protected "
+					                       "(%3) and will never fire; remove it")
+					                   .arg(i).arg(title).arg(reason);
 				}
 				DialogRule r;
 				r.title = title;
@@ -151,6 +165,10 @@ DialogRules::AddResult DialogRules::add(const QString& title, const QString& but
 	const QString b = button.trimmed();
 	if (t.isEmpty() || b.isEmpty()) {
 		if (why) *why = "title and button must be non-empty";
+		return Invalid;
+	}
+	if (t.size() > MAX_FIELD_CHARS || b.size() > MAX_FIELD_CHARS) {
+		if (why) *why = QString("title and button must be at most %1 characters").arg(MAX_FIELD_CHARS);
 		return Invalid;
 	}
 	const QString reason = protectedReason(t, b);

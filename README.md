@@ -1229,7 +1229,8 @@ curl -X DELETE "http://127.0.0.1:18811/dialog/rules?title=Joint%20Limits" -H "X-
   yourself. Each dialog is considered once, when it opens.
 - Copy `title` and `button` from `GET /dialog`. One rule per title; adding a
   rule for the same title replaces its button. At most 50 rules
-  (`409 DIALOG_RULE_LIMIT`).
+  (`409 DIALOG_RULE_LIMIT`); `title` and `button` at most 256 characters
+  each after trimming (`400 INVALID_FIELD`).
 - Dialogs that can lose work can't get a rule (`409 DIALOG_RULE_PROTECTED`):
   titles containing overwrite, replace, missing, save, delete, discard, quit
   or exit, and the buttons Don't Save, Discard, Replace, Overwrite, Delete,
