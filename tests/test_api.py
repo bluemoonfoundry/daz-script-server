@@ -2265,6 +2265,249 @@ class TestDialogRespond(unittest.TestCase):
         self.assertEqual(execute(script="1;").status_code, 200)
 
 
+class TestDialogRules(unittest.TestCase):
+    """GET/POST/DELETE /dialog/rules and auto-dismiss by rule (dhu.2).
+
+    No route can turn auto-dismiss on, so the auto-click tests read the switch
+    and skip the half that doesn't apply: run this class once with the pane's
+    "Auto-dismiss known dialogs using rules" unticked and once ticked.
+    """
+
+    def setUp(self):
+        self._added = []
+
+    def tearDown(self):
+        for title in self._added:
+            self._remove(title)
+
+    def _title(self):
+        return f"dhu2-{uuid.uuid4().hex[:8]}"
+
+    def _get(self):
+        r = requests.get(f"{BASE_URL}/dialog/rules", headers=auth_headers(), timeout=5)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def _add(self, body):
+        r = requests.post(f"{BASE_URL}/dialog/rules", headers=auth_headers(), json=body, timeout=15)
+        if r.status_code == 200:
+            self._added.append(r.json()["rule"]["title"])
+        return r
+
+    def _remove(self, title=None):
+        params = {} if title is None else {"title": title}
+        return requests.delete(f"{BASE_URL}/dialog/rules", headers=auth_headers(),
+                               params=params, timeout=15)
+
+    def _listed(self, title):
+        return [r for r in self._get()["rules"] if r["title"] == title]
+
+    def test_get_shape(self):
+        body = self._get()
+        for key in ("success", "enabled", "scope", "rules", "recent", "auto_dismissed"):
+            self.assertIn(key, body)
+        self.assertIn(body["scope"], ("Studio4", "Studio6"))
+
+    def test_add_list_remove(self):
+        t = self._title()
+        r = self._add({"title": t, "button": "Beta"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIs(r.json()["replaced"], False)
+        self.assertEqual(r.json()["rule"]["button"], "Beta")
+        self.assertEqual([x["button"] for x in self._listed(t)], ["Beta"])
+
+        r = self._add({"title": t, "button": "Alpha"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIs(r.json()["replaced"], True)
+        self.assertEqual([x["button"] for x in self._listed(t)], ["Alpha"])
+
+        gone = self._remove(t)
+        self.assertEqual(gone.status_code, 200, gone.text)
+        self.assertIs(gone.json()["removed"], True)
+        self.assertIs(self._remove(t).json()["removed"], False)
+        self.assertEqual(self._listed(t), [])
+
+    def test_protected_title_refused(self):
+        r = self._add({"title": "Overwrite Existing?", "button": "No"})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error_code"], "DIALOG_RULE_PROTECTED")
+        self.assertIn("overwrite", r.json()["detail"].lower())
+        self.assertEqual(self._listed("Overwrite Existing?"), [])
+
+    def test_protected_button_refused(self):
+        r = self._add({"title": self._title(), "button": "Don't Save"})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error_code"], "DIALOG_RULE_PROTECTED")
+
+    def test_invalid_bodies(self):
+        r = self._add({})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()["error_code"], "MISSING_FIELD")
+        for body in ({"title": "", "button": "OK"}, {"title": 5, "button": "OK"}):
+            r = self._add(body)
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertEqual(r.json()["error_code"], "INVALID_FIELD")
+        r = self._remove()
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()["error_code"], "MISSING_FIELD")
+
+    def test_limit(self):
+        existing = len(self._get()["rules"])
+        titles = [self._title() for _ in range(50 - existing)]
+        for t in titles:
+            self.assertEqual(self._add({"title": t, "button": "OK"}).status_code, 200)
+        over = self._add({"title": self._title(), "button": "OK"})
+        self.assertEqual(over.status_code, 409, over.text)
+        self.assertEqual(over.json()["error_code"], "DIALOG_RULE_LIMIT")
+        if titles:
+            self.assertEqual(self._add({"title": titles[0], "button": "Cancel"}).status_code, 200)
+
+    def test_switch_not_writable(self):
+        before = self._get()["enabled"]
+        r = self._add({"title": self._title(), "button": "OK", "enabled": not before})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIs(r.json()["enabled"], before)
+        self.assertIs(self._get()["enabled"], before)
+
+    # ── with a real dialog open ──────────────────────────────────────────────
+
+    def _dialog(self):
+        r = requests.get(f"{BASE_URL}/dialog", headers=auth_headers(), timeout=5)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def _open_dialog(self, title):
+        """Open MessageBox.question(title) from an async job; return its request id."""
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(), json={
+            "script": iife(f'return MessageBox.question("Pick one", "{title}", "Alpha", "Beta");'),
+        }, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["request_id"]
+
+    def _answer_if_open(self, title):
+        left = self._dialog()
+        if left.get("active") and left.get("title") == title:
+            requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                          json={"button": "Alpha", "title": title}, timeout=15)
+        poll_until(self._dialog, lambda d: not d.get("active"), timeout=5, interval=0.1)
+
+    def _wait_open(self, title):
+        snap, opened = poll_until(self._dialog, lambda d: d.get("title") == title,
+                                  timeout=15, interval=0.2)
+        self.assertTrue(opened, f"dialog never opened: {snap}")
+
+    def _stays_open(self, title, seconds=2.0):
+        time.sleep(seconds)  # >= 4 poll ticks
+        self.assertEqual(self._dialog().get("title"), title, "dialog was clicked")
+
+    def test_works_while_dialog_open(self):
+        t = self._title()
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            r = self._add({"title": self._title(), "button": "OK"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(self._get()["success"], True)
+        finally:
+            self._answer_if_open(t)
+
+    def _metric(self):
+        return requests.get(f"{BASE_URL}/metrics", timeout=5).json()["dialog_auto_dismissed"]
+
+    def test_switch_off_never_clicks(self):
+        if self._get()["enabled"]:
+            self.skipTest("auto-dismiss is ticked in the pane")
+        t = self._title()
+        before = self._get()["auto_dismissed"]
+        self._add({"title": t, "button": "Beta"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+        self.assertEqual(self._get()["auto_dismissed"], before)
+
+    def test_switch_on_clicks_and_audits(self):
+        if not self._get()["enabled"]:
+            self.skipTest("tick 'Auto-dismiss known dialogs using rules' in the pane to run this")
+        t = self._title()
+        metric_before = self._metric()
+        self._add({"title": t, "button": "Beta"})
+        request_id = self._open_dialog(t)
+        try:
+            self.assertEqual(poll_status(request_id, timeout=10).get("status"), "completed")
+            self.assertEqual(get_result(request_id).json().get("result"), 1)  # "Beta"
+        finally:
+            self._answer_if_open(t)
+        self.assertEqual(self._metric(), metric_before + 1)
+        recent = self._get()["recent"][0]
+        self.assertEqual(recent["title"], t)
+        self.assertEqual(recent["button"], "Beta")
+        self.assertIn("Pick one", recent["message"])
+
+    def test_unlisted_dialog_not_clicked(self):
+        t = self._title()
+        self._add({"title": t + "-other", "button": "Beta"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    def test_case_mismatch_not_clicked(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t.upper(), "button": "Beta"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    def test_missing_button_not_clicked(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t, "button": "Gamma"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    def test_rule_added_after_open_not_retroactive(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._add({"title": t, "button": "Beta"})
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    def test_respond_not_counted(self):
+        t = self._title()
+        before = self._get()
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            r = requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                              json={"button": "Alpha", "title": t}, timeout=15)
+            self.assertEqual(r.status_code, 200, r.text)
+        finally:
+            self._answer_if_open(t)
+        after = self._get()
+        self.assertEqual(after["auto_dismissed"], before["auto_dismissed"])
+        self.assertEqual(after["recent"], before["recent"])
+
+
 class TestRenderBatch(unittest.TestCase):
     """Two 64x64 viewport variants through POST /render/batch."""
 

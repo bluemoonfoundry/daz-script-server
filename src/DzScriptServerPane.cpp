@@ -927,6 +927,76 @@ HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody)
 	return HttpResult(200, jb.toString().toUtf8());
 }
 
+// ─── Dialog auto-dismiss rules (dhu.2) ───────────────────────────────────────
+
+HttpResult DzScriptServerPane::handleDialogRuleAdd(const QByteArray& jsonBody)
+{
+	QVariantMap body;
+	std::string parseErrDetail;
+	if (!JsonStd::parseObject(jsonBody, body, parseErrDetail))
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_JSON, parseErrDetail)));
+
+	// Only title and button are read: nothing in the body (an "enabled" key
+	// included) can change the auto-dismiss switch.
+	for (const char* field : { "title", "button" }) {
+		const QVariant v = body.value(field);
+		if (!v.isValid() || v.isNull())
+			return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::MISSING_FIELD, field)));
+		if (v.type() != QVariant::String || v.toString().trimmed().isEmpty())
+			return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+				std::string(field) + " must be a non-empty string (copy it from GET /dialog)")));
+	}
+
+	QString why;
+	DialogRule rule;
+	const DialogRules::AddResult result =
+		m_dialogRules.add(body.value("title").toString(), body.value("button").toString(), &why, &rule);
+	if (result == DialogRules::Protected)
+		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_RULE_PROTECTED,
+			JsonStd::qstrToStd(why))));
+	if (result == DialogRules::LimitReached)
+		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_RULE_LIMIT,
+			JsonStd::qstrToStd(why))));
+	if (result == DialogRules::Invalid)
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+			JsonStd::qstrToStd(why))));
+
+	appendLog(QString("[DIALOG] rule %1: \"%2\" -> \"%3\"")
+		.arg(result == DialogRules::Replaced ? "replaced" : "added").arg(rule.title).arg(rule.button));
+
+	JsonBuilder jb;
+	jb.startObject();
+	jb.addMember("success", true);
+	jb.addKey("rule");
+	jb.startObject();
+	jb.addMember("title",    rule.title);
+	jb.addMember("button",   rule.button);
+	jb.addMember("added_at", rule.addedAt);
+	jb.finishObject();
+	jb.addMember("replaced", result == DialogRules::Replaced);
+	jb.addMember("enabled",  m_dialogRules.enabled());
+	jb.finishObject();
+	return HttpResult(200, jb.toString().toUtf8());
+}
+
+HttpResult DzScriptServerPane::handleDialogRuleRemove(bool hasTitle, const QByteArray& titleUtf8)
+{
+	const QString title = QString::fromUtf8(titleUtf8.constData(), titleUtf8.size()).trimmed();
+	if (!hasTitle || title.isEmpty())
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::MISSING_FIELD, "title")));
+
+	const bool removed = m_dialogRules.remove(title);
+	if (removed)
+		appendLog(QString("[DIALOG] rule removed: \"%1\"").arg(title));
+
+	JsonBuilder jb;
+	jb.startObject();
+	jb.addMember("success", true);
+	jb.addMember("removed", removed);
+	jb.finishObject();
+	return HttpResult(200, jb.toString().toUtf8());
+}
+
 std::string DzScriptServerPane::getHealthJson() const
 {
 	// Build with std::string only — called from httplib worker threads where Qt string ops are unsafe.

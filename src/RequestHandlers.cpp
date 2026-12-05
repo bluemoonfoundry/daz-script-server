@@ -500,3 +500,34 @@ void DialogRespondHandler::handle(HttpContext& ctx)
         return pane->handleDialogRespond(bodyBytes);
     }, /*checkBusy=*/false, /*runsDuringScript=*/true);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+DialogRulesHandler::DialogRulesHandler(DzScriptServerPane* pane) : m_pPane(pane) {}
+
+void DialogRulesHandler::handle(HttpContext& ctx)
+{
+    ctx.responseBody = m_pPane->dialogRulesJson();
+}
+
+DialogRuleWriteHandler::DialogRuleWriteHandler(DzScriptServerPane* pane, int queueTimeoutSec, bool remove)
+    : m_pPane(pane), m_queueTimeoutSec(queueTimeoutSec), m_remove(remove) {}
+
+void DialogRuleWriteHandler::handle(HttpContext& ctx)
+{
+    // Same threading as /dialog/respond: an agent adds a rule exactly while a
+    // dialog is open, so neither MODAL_BLOCKED nor a running script refuses it.
+    if (m_remove) {
+        const auto it = ctx.queryParams.find("title");
+        const bool has = it != ctx.queryParams.end();
+        const QByteArray title = has ? stdToQBA(it->second) : QByteArray();
+        callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [has, title](DzScriptServerPane* pane) {
+            return pane->handleDialogRuleRemove(has, title);
+        }, /*checkBusy=*/false, /*runsDuringScript=*/true);
+        return;
+    }
+    const QByteArray bodyBytes = stdToQBA(ctx.body);
+    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [bodyBytes](DzScriptServerPane* pane) {
+        return pane->handleDialogRuleAdd(bodyBytes);
+    }, /*checkBusy=*/false, /*runsDuringScript=*/true);
+}

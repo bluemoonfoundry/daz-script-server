@@ -18,6 +18,8 @@ const char* ErrorResponse::codeString(ErrorCode code)
     case ErrorCode::NO_MODAL_DIALOG:           return "NO_MODAL_DIALOG";
     case ErrorCode::DIALOG_CHANGED:            return "DIALOG_CHANGED";
     case ErrorCode::DIALOG_BUTTON_UNAVAILABLE: return "DIALOG_BUTTON_UNAVAILABLE";
+    case ErrorCode::DIALOG_RULE_PROTECTED:     return "DIALOG_RULE_PROTECTED";
+    case ErrorCode::DIALOG_RULE_LIMIT:         return "DIALOG_RULE_LIMIT";
     case ErrorCode::THUMBNAIL_UNSUPPORTED:     return "THUMBNAIL_UNSUPPORTED";
     case ErrorCode::BODY_TOO_LARGE:            return "BODY_TOO_LARGE";
     case ErrorCode::RATE_LIMIT_EXCEEDED:       return "RATE_LIMIT_EXCEEDED";
@@ -75,6 +77,10 @@ const char* ErrorResponse::defaultMessage(ErrorCode code)
         return "The open modal dialog's title does not match the expected title; nothing was clicked";
     case ErrorCode::DIALOG_BUTTON_UNAVAILABLE:
         return "The open modal dialog has no single enabled button with that label; nothing was clicked";
+    case ErrorCode::DIALOG_RULE_PROTECTED:
+        return "Dialogs that can lose work (overwrite, missing files, save prompts) can't have auto-dismiss rules";
+    case ErrorCode::DIALOG_RULE_LIMIT:
+        return "Too many dialog rules; remove one before adding another";
     case ErrorCode::THUMBNAIL_UNSUPPORTED:
         return "No thumbnail can be made for this artifact: it is not an image Qt can decode, or it is too large";
     case ErrorCode::BODY_TOO_LARGE:
@@ -144,6 +150,8 @@ int ErrorResponse::httpStatus(ErrorCode code)
     case ErrorCode::NO_MODAL_DIALOG:
     case ErrorCode::DIALOG_CHANGED:
     case ErrorCode::DIALOG_BUTTON_UNAVAILABLE:
+    case ErrorCode::DIALOG_RULE_PROTECTED:
+    case ErrorCode::DIALOG_RULE_LIMIT:
         return 409;
     case ErrorCode::IDEMPOTENCY_KEY_REUSED:
     case ErrorCode::THUMBNAIL_UNSUPPORTED:

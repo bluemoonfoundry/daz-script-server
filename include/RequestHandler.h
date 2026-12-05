@@ -331,3 +331,26 @@ private:
     DzScriptServerPane* m_pPane;
     int                 m_queueTimeoutSec;
 };
+
+// GET /dialog/rules: the auto-dismiss rules, switch state and recent
+// auto-clicks (dhu.2). Worker-thread snapshot; answers while Studio is blocked.
+class DialogRulesHandler : public IRequestHandler {
+public:
+    explicit DialogRulesHandler(DzScriptServerPane* pane);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+};
+
+// POST /dialog/rules {"title","button"} adds or replaces a rule;
+// DELETE /dialog/rules?title=... removes one. Neither can change the
+// auto-dismiss switch, and neither is blocked by an open dialog.
+class DialogRuleWriteHandler : public IRequestHandler {
+public:
+    DialogRuleWriteHandler(DzScriptServerPane* pane, int queueTimeoutSec, bool remove);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+    int                 m_queueTimeoutSec;
+    bool                m_remove;
+};

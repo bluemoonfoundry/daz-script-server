@@ -32,6 +32,10 @@ enum class ErrorCode {
     DIALOG_CHANGED,
     DIALOG_BUTTON_UNAVAILABLE,
 
+    // 409 Conflict: POST /dialog/rules refused the rule (dhu.2)
+    DIALOG_RULE_PROTECTED,
+    DIALOG_RULE_LIMIT,
+
     // 422 Unprocessable: the artifact exists but can't be thumbnailed
     THUMBNAIL_UNSUPPORTED,
 

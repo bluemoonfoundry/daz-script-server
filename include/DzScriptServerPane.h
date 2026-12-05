@@ -155,6 +155,9 @@ public slots:
 	// running (the script that opened the dialog is blocked inside it). Clicks
 	// one button on QApplication::activeModalWidget(); see DialogRespondHandler.
 	HttpResult handleDialogRespond(const QByteArray& jsonBody);
+	// POST /dialog/rules and DELETE /dialog/rules?title= (dhu.2). Main thread.
+	HttpResult handleDialogRuleAdd(const QByteArray& jsonBody);
+	HttpResult handleDialogRuleRemove(bool hasTitle, const QByteArray& titleUtf8);
 	// MAIN THREAD. Re-reads QApplication::activeModalWidget() into the modal
 	// snapshot (pollProgressBusy() every tick, and right after a dialog click).
 	void sampleModal(long long nowMs, bool progressActive);
@@ -212,6 +215,7 @@ public:
 	// GET /dialog — worker-safe: the snapshot as {"active":...,"class_name":...}
 	// (the same object as the 423 body's "modal"), or {"active":false}.
 	std::string   modalJson() const;
+	std::string   dialogRulesJson() const { return m_dialogRules.json(); }   // worker-safe
 	long long     mainThreadStallMs() const;
 	// How long a worker waits for the main thread to start its call before
 	// answering 503 (the request timeout; fixed while the server runs).
@@ -459,6 +463,9 @@ private:
 	std::unique_ptr<SaveCopyHandler>      m_pSaveCopyHandler;
 	std::unique_ptr<DialogHandler>        m_pDialogHandler;
 	std::unique_ptr<DialogRespondHandler> m_pDialogRespondHandler;
+	std::unique_ptr<DialogRulesHandler> m_pDialogRulesHandler;
+	std::unique_ptr<DialogRuleWriteHandler> m_pDialogRuleAddHandler;
+	std::unique_ptr<DialogRuleWriteHandler> m_pDialogRuleRemoveHandler;
 	std::unique_ptr<GeometryFramesHandler> m_pGeometryFramesHandler;  // fork: GeometryExport.h
 
 	// UI widgets

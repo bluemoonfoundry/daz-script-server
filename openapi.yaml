@@ -1293,6 +1293,121 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /dialog/rules:
+    get:
+      tags: [Dialog]
+      summary: Dialog auto-dismiss rules, switch state and recent auto-clicks
+      description: |
+        A rule is an exact dialog title plus one button label. While a person
+        has ticked "Auto-dismiss known dialogs using rules" in the
+        DazScriptServer pane (`enabled`), the server clicks a newly opened Qt
+        dialog whose title equals a rule's title, if exactly one visible,
+        enabled button has the rule's label, whenever the server is running.
+        No route changes `enabled`. Known limit: a script run through
+        `/execute` or the package runner could still change it.
+
+        Rules are kept per DAZ Studio major version (`scope`), so DS4 and DS6
+        keep separate lists. `recent` holds the last 20 auto-clicks (not
+        persisted); `auto_dismissed` counts them since the plugin started.
+        Answers while Studio is blocked on a dialog.
+      operationId: getDialogRules
+      security:
+        - apiToken: []
+        - bearerToken: []
+      responses:
+        '200':
+          description: Rules and switch state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRules'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Dialog]
+      summary: Add or replace a dialog auto-dismiss rule
+      description: |
+        Saves "when a dialog titled `title` opens, click `button`". Copy both
+        from `GET /dialog`; matching is exact (after trimming). One rule per
+        title: a rule for a title that already has one replaces its button.
+        Refused for dialogs that can lose work: titles containing overwrite,
+        replace, missing, save, delete, discard, quit or exit, and the buttons
+        Don't Save, Discard, Replace, Overwrite, Delete, Yes to All and Replace
+        All. At most 50 rules. The response's `enabled` says whether rules fire
+        now; only a person can turn that on, in the pane. Not refused with
+        `423` while a dialog is open.
+      operationId: addDialogRule
+      security:
+        - apiToken: []
+        - bearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DialogRuleRequest'
+      responses:
+        '200':
+          description: Rule saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRuleAddResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            Rule refused: the dialog can lose work (`DIALOG_RULE_PROTECTED`,
+            `detail` names the matched word or button) or 50 rules exist
+            (`DIALOG_RULE_LIMIT`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Dialog]
+      summary: Remove a dialog auto-dismiss rule
+      operationId: removeDialogRule
+      security:
+        - apiToken: []
+        - bearerToken: []
+      parameters:
+        - name: title
+          in: query
+          required: true
+          description: The rule's exact title.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: "`removed` is false when no rule had that title"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRuleRemoveResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
 components:
   securitySchemes:
     apiToken:
@@ -1519,6 +1634,92 @@ components:
           type: string
         class_name:
           type: string
+
+    DialogRule:
+      type: object
+      required: [title, button, added_at]
+      properties:
+        title:
+          type: string
+        button:
+          type: string
+        added_at:
+          type: string
+          format: date-time
+
+    DialogAuditEntry:
+      type: object
+      required: [title, button, class_name, message, at]
+      properties:
+        title:
+          type: string
+        button:
+          type: string
+        class_name:
+          type: string
+        message:
+          type: string
+        at:
+          type: string
+          format: date-time
+
+    DialogRules:
+      type: object
+      required: [success, enabled, scope, rules, recent, auto_dismissed]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        enabled:
+          type: boolean
+          description: Auto-dismiss switch; set only in the DazScriptServer pane.
+        scope:
+          type: string
+          enum: [Studio4, Studio6]
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/DialogRule'
+        recent:
+          type: array
+          description: Last 20 auto-clicks, newest first.
+          items:
+            $ref: '#/components/schemas/DialogAuditEntry'
+        auto_dismissed:
+          type: integer
+
+    DialogRuleRequest:
+      type: object
+      required: [title, button]
+      properties:
+        title:
+          type: string
+        button:
+          type: string
+
+    DialogRuleAddResponse:
+      type: object
+      required: [success, rule, replaced, enabled]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        rule:
+          $ref: '#/components/schemas/DialogRule'
+        replaced:
+          type: boolean
+        enabled:
+          type: boolean
+
+    DialogRuleRemoveResponse:
+      type: object
+      required: [success, removed]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        removed:
+          type: boolean
 
     SaveCopyResponse:
       type: object
@@ -2511,6 +2712,8 @@ components:
             - NO_MODAL_DIALOG
             - DIALOG_CHANGED
             - DIALOG_BUTTON_UNAVAILABLE
+            - DIALOG_RULE_PROTECTED
+            - DIALOG_RULE_LIMIT
             - THUMBNAIL_UNSUPPORTED
             - BODY_TOO_LARGE
             - RATE_LIMIT_EXCEEDED

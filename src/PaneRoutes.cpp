@@ -64,6 +64,9 @@ void DzScriptServerPane::setupRoutes()
 	m_pSaveCopyHandler.reset(new SaveCopyHandler(this));
 	m_pDialogHandler.reset(new DialogHandler(this));
 	m_pDialogRespondHandler.reset(new DialogRespondHandler(this, m_nQueueTimeoutSec));
+	m_pDialogRulesHandler.reset(new DialogRulesHandler(this));
+	m_pDialogRuleAddHandler.reset(new DialogRuleWriteHandler(this, m_nQueueTimeoutSec, false));
+	m_pDialogRuleRemoveHandler.reset(new DialogRuleWriteHandler(this, m_nQueueTimeoutSec, true));
 	m_pGeometryFramesHandler.reset(new GeometryFramesHandler(this));
 
 	// ── Routes ───────────────────────────────────────────────────────────────
@@ -217,6 +220,26 @@ void DzScriptServerPane::setupRoutes()
 	m_pServer->Post("/dialog/respond", [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pDialogRespondHandler->handle(ctx);
+		applyContext(ctx, res);
+	});
+
+	// Auto-dismiss rules (dhu.2). No route writes the auto-dismiss switch:
+	// only the pane checkbox does.
+	m_pServer->Get("/dialog/rules", [this](const httplib::Request& req, httplib::Response& res) {
+		auto ctx = toContext(req);
+		if (m_pReadChain->run(ctx)) m_pDialogRulesHandler->handle(ctx);
+		applyContext(ctx, res);
+	});
+
+	m_pServer->Post("/dialog/rules", [this](const httplib::Request& req, httplib::Response& res) {
+		auto ctx = toContext(req);
+		if (m_pWriteChain->run(ctx)) m_pDialogRuleAddHandler->handle(ctx);
+		applyContext(ctx, res);
+	});
+
+	m_pServer->Delete("/dialog/rules", [this](const httplib::Request& req, httplib::Response& res) {
+		auto ctx = toContext(req);
+		if (m_pWriteChain->run(ctx)) m_pDialogRuleRemoveHandler->handle(ctx);
 		applyContext(ctx, res);
 	});
 

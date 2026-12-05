@@ -1018,7 +1018,7 @@ All endpoints except `/status`, `/health`, and `/metrics` require authentication
 | `401` | Unauthorized (missing or invalid token) |
 | `403` | Forbidden (IP not whitelisted) |
 | `404` | Not Found (unknown script, request, route or artifact) |
-| `409` | Conflict (`Idempotency-Key` still in flight; `/dialog/respond` refused: no dialog, title changed, no such button) |
+| `409` | Conflict (`Idempotency-Key` still in flight; `/dialog/respond` refused: no dialog, title changed, no such button; `/dialog/rules` refused: protected dialog or rule limit) |
 | `410` | Gone (declared artifact file deleted) |
 | `413` | Payload Too Large (request body exceeds limit) |
 | `422` | Unprocessable (`Idempotency-Key` reused with a different body) |
@@ -1197,6 +1197,51 @@ curl -X POST http://127.0.0.1:18811/dialog/respond -H "X-API-Token: $TOKEN"     
 
 dazpy: `client.dialog()`, `client.respond_to_dialog("No", title="Save Changes?")`,
 and a 423 raises `ModalBlockedError` with `.modal`, `.title` and `.buttons`.
+
+---
+
+### `GET`, `POST`, `DELETE /dialog/rules`
+
+**Purpose:** Let a dialog that keeps interrupting an agent be answered
+automatically: "when a dialog titled X opens, click Y"
+**Authentication:** Required
+
+```bash
+curl -X POST http://127.0.0.1:18811/dialog/rules -H "X-API-Token: $TOKEN" \
+     -d '{"title": "Joint Limits", "button": "No"}'
+# {"success": true, "rule": {"title": "Joint Limits", "button": "No", "added_at": "..."},
+#  "replaced": false, "enabled": false}
+curl "http://127.0.0.1:18811/dialog/rules" -H "X-API-Token: $TOKEN"
+# {"success": true, "enabled": false, "scope": "Studio6", "rules": [...], "recent": [...], "auto_dismissed": 0}
+curl -X DELETE "http://127.0.0.1:18811/dialog/rules?title=Joint%20Limits" -H "X-API-Token: $TOKEN"
+# {"success": true, "removed": true}
+```
+
+- **Nothing is clicked until a person turns it on.** Rules fire only while
+  "Auto-dismiss known dialogs using rules" is ticked in the DazScriptServer
+  pane (`enabled`). It starts unticked and no route changes it. Known limit:
+  a script run through `/execute` or the package runner could still change
+  it (such a script could also click any dialog itself).
+- When ticked, a newly opened Qt dialog is clicked if its title equals a
+  rule's title exactly (after trimming; no partial or case-insensitive
+  match) and exactly one visible, enabled button has the rule's label. This
+  happens whenever the server is running, including for dialogs you open
+  yourself. Each dialog is considered once, when it opens.
+- Copy `title` and `button` from `GET /dialog`. One rule per title; adding a
+  rule for the same title replaces its button. At most 50 rules
+  (`409 DIALOG_RULE_LIMIT`).
+- Dialogs that can lose work can't get a rule (`409 DIALOG_RULE_PROTECTED`):
+  titles containing overwrite, replace, missing, save, delete, discard, quit
+  or exit, and the buttons Don't Save, Discard, Replace, Overwrite, Delete,
+  Yes to All and Replace All. These are checked again before every click.
+- Every auto-click is logged to the pane and `log.txt`, counted in
+  `/metrics` as `dialog_auto_dismissed`, and kept in `recent` (last 20).
+- Rules and the switch are saved per DAZ Studio major version (`scope`), so
+  DS4 and DS6 keep separate lists; named instances share their version's
+  list. Settings export/import leaves them out.
+
+dazpy: `client.dialog_rules()`, `client.add_dialog_rule("Joint Limits", "No")`,
+`client.remove_dialog_rule("Joint Limits")`.
 
 ---
 
