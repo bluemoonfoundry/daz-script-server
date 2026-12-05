@@ -46,7 +46,10 @@ All notable changes to DazScript Server are documented here.
   whenever the server is running. Dialogs that can lose work (titles with
   overwrite, replace, missing, save, delete, discard, quit, exit; buttons
   such as Don't Save or Replace) are refused with `409 DIALOG_RULE_PROTECTED`
-  and checked again before every click; at most 50 rules
+  and checked again before every click, along with the dialog's message and
+  every button it offers, so a rule on a generic title can't answer a save
+  prompt. A rule that fires 5 times in 10 s is paused (`paused` in the list)
+  until re-added; at most 50 rules
   (`409 DIALOG_RULE_LIMIT`). Every auto-click is logged, counted in
   `/metrics` as `dialog_auto_dismissed` and kept in the route's `recent`
   list. Rules and the switch are saved per major version, so DS4 and DS6

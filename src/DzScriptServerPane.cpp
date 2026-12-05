@@ -1157,7 +1157,17 @@ void DzScriptServerPane::tryAutoDismiss(QWidget* modal, const ModalSnapshot& sna
 	QString wanted;
 	if (!m_dialogRules.lookup(title, &wanted)) return;
 
-	const QString reason = DialogRules::protectedReason(title, wanted);
+	if (m_dialogRules.isPaused(title)) {
+		appendLog(QString("[DIALOG] rule for \"%1\" not applied: paused after %2 clicks in %3 s; "
+		                  "re-add the rule to resume")
+			.arg(title).arg(DialogRules::PAUSE_CLICKS).arg(DialogRules::PAUSE_WINDOW_MS / 1000));
+		return;
+	}
+	QStringList offered;
+	for (const std::string& b : snap.buttons) offered << QString::fromUtf8(b.c_str());
+	QString reason = DialogRules::protectedReason(title, wanted);
+	if (reason.isEmpty())
+		reason = DialogRules::protectedDialogReason(QString::fromUtf8(snap.message.c_str()), offered);
 	if (!reason.isEmpty()) {
 		appendLog(QString("[DIALOG] rule for \"%1\" not applied: protected (%2)").arg(title).arg(reason));
 		return;
@@ -1204,6 +1214,13 @@ void DzScriptServerPane::runPendingAutoDismiss()
 	entry.message = p.message;
 	entry.at = DialogRules::nowIsoUtc();
 	m_dialogRules.recordAutoClick(entry);
+	if (m_dialogRules.noteClickAndMaybePause(p.title, steadyNowMs())) {
+		const QString paused = QString("[DIALOG] rule for \"%1\" paused: clicked %2 times in %3 s "
+		                               "(the dialog keeps reopening); re-add the rule to resume")
+			.arg(p.title).arg(DialogRules::PAUSE_CLICKS).arg(DialogRules::PAUSE_WINDOW_MS / 1000);
+		appendLog(paused);
+		dzApp->log(QString("DazScriptServer: ") + paused);
+	}
 
 	button->click();
 	sampleModal(steadyNowMs(), DzBackgroundProgress::isActive() || DzProgress::isActive());
@@ -1216,6 +1233,15 @@ void DzScriptServerPane::sampleModal(long long nowMs, bool progressActive)
 		modal = nullptr;
 	}
 
+	// Modals already offered to auto-dismiss: a dialog stays here while it is
+	// visible, so when a nested modal it opened closes and it becomes active
+	// again, it isn't treated as new and clicked again (dhu.2 review). A
+	// dialog that is hidden and shown again counts as a new occurrence.
+	for (int i = m_consideredModals.size() - 1; i >= 0; --i) {
+		if (!m_consideredModals[i] || !m_consideredModals[i]->isVisible())
+			m_consideredModals.removeAt(i);
+	}
+
 	if (modal) {
 		if (m_pActiveModal.data() != modal) {
 			m_pActiveModal = modal;
@@ -1226,8 +1252,14 @@ void DzScriptServerPane::sampleModal(long long nowMs, bool progressActive)
 			}
 			m_modalBlocked.store(true);
 			// Once per modal: a button that doesn't close its dialog is not
-			// clicked again on the next tick (dhu.2).
-			tryAutoDismiss(modal, snap);
+			// clicked again on the next tick, nor after a nested modal closes (dhu.2).
+			bool considered = false;
+			for (const QPointer<QWidget>& seen : m_consideredModals)
+				considered = considered || seen.data() == modal;
+			if (!considered) {
+				m_consideredModals << QPointer<QWidget>(modal);
+				tryAutoDismiss(modal, snap);
+			}
 		}
 	} else if (m_pActiveModal || m_modalBlocked.load()) {
 		m_pActiveModal = nullptr;

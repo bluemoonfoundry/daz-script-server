@@ -391,6 +391,7 @@ private:
 		QString title, button, message, className;
 	};
 	PendingDismiss        m_pendingDismiss;   // set by tryAutoDismiss(), main thread
+	QList<QPointer<QWidget> > m_consideredModals;   // modals already offered to auto-dismiss (main thread)
 
 	QAtomicInt       m_nActiveRequests;  // Current concurrent requests (atomic: written from HTTP threads)
 

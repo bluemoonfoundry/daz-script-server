@@ -1303,6 +1303,11 @@ paths:
         DazScriptServer pane (`enabled`), the server clicks a newly opened Qt
         dialog whose title equals a rule's title, if exactly one visible,
         enabled button has the rule's label, whenever the server is running.
+        Each dialog is considered once while it stays open (also after a
+        nested dialog it opened closes). Never clicked, whatever the rule: a
+        dialog whose message contains a protected word or that offers a
+        protected button (see POST). A rule that clicks 5 times within 10 s is
+        paused (`paused`) until re-added.
         No route changes `enabled`. Known limit: a script run through
         `/execute` or the package runner could still change it.
 
@@ -1646,6 +1651,12 @@ components:
         added_at:
           type: string
           format: date-time
+        paused:
+          type: boolean
+          description: |
+            True after the rule clicked 5 times within 10 s (a dialog that
+            reopens after every click); it no longer fires until re-added.
+            Only on `GET /dialog/rules`.
 
     DialogAuditEntry:
       type: object

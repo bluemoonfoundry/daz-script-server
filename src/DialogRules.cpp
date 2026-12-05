@@ -57,6 +57,22 @@ QString DialogRules::protectedReason(const QString& title, const QString& button
 	return QString();
 }
 
+QString DialogRules::protectedDialogReason(const QString& message, const QStringList& buttons)
+{
+	const QString m = message.toLower();
+	for (const char* word : kProtectedTitleWords) {
+		if (m.contains(QString::fromLatin1(word)))
+			return QString("message contains \"%1\"").arg(QString::fromLatin1(word));
+	}
+	for (const QString& b : buttons) {
+		for (const char* label : kProtectedButtons) {
+			if (b.trimmed().compare(QString::fromLatin1(label), Qt::CaseInsensitive) == 0)
+				return QString("dialog offers \"%1\"").arg(QString::fromLatin1(label));
+		}
+	}
+	return QString();
+}
+
 QString DialogRules::nowIsoUtc()
 {
 	// Qt4's ISODate omits the zone suffix, so spell the format out.
@@ -155,6 +171,8 @@ DialogRules::AddResult DialogRules::add(const QString& title, const QString& but
 	if (idx >= 0) m_rules[idx] = r;
 	else m_rules << r;
 	if (out) *out = r;
+	m_paused.removeAll(t);   // re-adding a paused rule resumes it
+	m_clickTimes.remove(t);
 	persistRules();
 	rebuildJson();
 	return idx >= 0 ? Replaced : Added;
@@ -164,6 +182,8 @@ bool DialogRules::remove(const QString& title)
 {
 	const int idx = indexOf(title.trimmed());
 	if (idx < 0) return false;
+	m_paused.removeAll(m_rules.at(idx).title);
+	m_clickTimes.remove(m_rules.at(idx).title);
 	m_rules.removeAt(idx);
 	persistRules();
 	rebuildJson();
@@ -189,6 +209,23 @@ void DialogRules::recordAutoClick(const DialogAuditEntry& e)
 	while (m_recent.size() > AUDIT_SIZE) m_recent.removeLast();
 	++m_autoDismissed;
 	rebuildJson();
+}
+
+bool DialogRules::isPaused(const QString& title) const
+{
+	return m_paused.contains(title);
+}
+
+bool DialogRules::noteClickAndMaybePause(const QString& title, long long nowMs)
+{
+	QList<long long>& times = m_clickTimes[title];
+	times << nowMs;
+	while (!times.isEmpty() && nowMs - times.first() > PAUSE_WINDOW_MS) times.removeFirst();
+	if (times.size() < PAUSE_CLICKS) return false;
+	times.clear();
+	if (!m_paused.contains(title)) m_paused << title;
+	rebuildJson();
+	return true;
 }
 
 int DialogRules::autoDismissedCount() const
@@ -237,7 +274,8 @@ void DialogRules::rebuildJson()
 		const DialogRule& r = m_rules.at(i);
 		if (i > 0) s += ",";
 		s += "{\"title\":\"" + str(r.title) + "\",\"button\":\"" + str(r.button)
-		   + "\",\"added_at\":\"" + str(r.addedAt) + "\"}";
+		   + "\",\"added_at\":\"" + str(r.addedAt) + "\",\"paused\":"
+		   + (m_paused.contains(r.title) ? "true" : "false") + "}";
 	}
 	s += "],\"recent\":[";
 	for (int i = 0; i < m_recent.size(); ++i) {

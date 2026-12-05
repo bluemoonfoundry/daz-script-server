@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <string>
+#include <QtCore/qhash.h>
 #include <QtCore/qlist.h>
 #include <QtCore/qmutex.h>
 #include <QtCore/qstring.h>
@@ -41,6 +42,11 @@ class DialogRules {
 public:
 	static const int MAX_RULES = 50;
 	static const int AUDIT_SIZE = 20;
+	// A rule that auto-clicks PAUSE_CLICKS times within PAUSE_WINDOW_MS is
+	// paused (a dialog that reopens after every click would otherwise lock
+	// the person out). Re-adding the rule resumes it.
+	static const int PAUSE_CLICKS = 5;
+	static const long long PAUSE_WINDOW_MS = 10000;
 	enum AddResult { Added, Replaced, Protected, LimitReached, Invalid };
 
 	DialogRules();
@@ -52,6 +58,12 @@ public:
 	// allowed. Case-insensitive substring on the title, case-insensitive
 	// equality on the button: the deny side only ever makes us click less.
 	static QString protectedReason(const QString& title, const QString& button);
+
+	// Why the open dialog itself may not be auto-clicked, whatever the rule:
+	// its message contains a protected title word, or it offers a protected
+	// button (a save prompt offers "Discard" whichever button the rule names).
+	// Empty when allowed. Catches rules on generic titles ("DAZ Studio").
+	static QString protectedDialogReason(const QString& message, const QStringList& buttons);
 
 	// Current time as ISO-8601 UTC ("2026-12-04T10:15:00Z").
 	static QString nowIsoUtc();
@@ -72,6 +84,11 @@ public:
 	bool lookup(const QString& title, QString* button) const;   // exact trimmed title
 
 	void recordAutoClick(const DialogAuditEntry& e);
+
+	bool isPaused(const QString& title) const;
+	// Note an auto-click of title at nowMs; true when this click pauses the
+	// rule (PAUSE_CLICKS within PAUSE_WINDOW_MS).
+	bool noteClickAndMaybePause(const QString& title, long long nowMs);
 	int autoDismissedCount() const;
 
 	// GET /dialog/rules body.
@@ -86,6 +103,8 @@ private:
 	QList<DialogRule> m_rules;
 	QList<DialogAuditEntry> m_recent;   // newest first, at most AUDIT_SIZE
 	std::atomic<int> m_autoDismissed;
+	QHash<QString, QList<long long> > m_clickTimes;   // per title, recent auto-click times
+	QStringList m_paused;                             // titles paused by the loop breaker
 
 	mutable QMutex m_mutex;   // guards m_json
 	std::string m_json;

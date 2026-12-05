@@ -2492,6 +2492,96 @@ class TestDialogRules(unittest.TestCase):
         finally:
             self._answer_if_open(t)
 
+    # ── review fixes: nested modals, generic titles, reopen loops ──────────
+
+    def _open_script(self, body):
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(),
+                          json={"script": iife(body)}, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["request_id"]
+
+    def _close_all(self, prefix, cancel="Cancel"):
+        """Answer every dialog whose title starts with prefix (inner ones first)."""
+        for _ in range(30):
+            d = self._dialog()
+            if not d.get("active") or not d.get("title", "").startswith(prefix):
+                return
+            labels = d["buttons"]
+            button = cancel if cancel in labels else ("OK" if "OK" in labels else labels[-1])
+            requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                          json={"button": button, "title": d["title"]}, timeout=15)
+            time.sleep(0.3)
+
+    def test_nested_modal_does_not_reclick_outer(self):
+        """The rule button opens a nested dialog without closing the outer one:
+        when the nested one closes, the outer one must not be clicked again."""
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        before = self._get()["auto_dismissed"]
+        self._add({"title": t, "button": "Open"})
+        self._add({"title": t + "-inner", "button": "OK"})
+        self._open_script(f'''
+            var dlg = new DzBasicDialog();
+            dlg.caption = "{t}";
+            var btn = new DzPushButton(dlg);
+            btn.text = "Open";
+            connect(btn, "clicked()", function() {{ MessageBox.information("inner", "{t}-inner", "OK"); }});
+            dlg.addWidget(btn);
+            return dlg.exec();''')
+        try:
+            self._wait_open(t)
+            time.sleep(3)
+            self.assertEqual(self._dialog().get("title"), t)
+            self.assertEqual(self._get()["auto_dismissed"] - before, 2)  # Open once, inner OK once
+        finally:
+            self._close_all(t)
+
+    def test_dialog_offering_protected_button_not_clicked(self):
+        """A rule on a generic title must not click a dialog that also offers
+        a work-losing button (a save prompt), whatever the rule's button."""
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t, "button": "Keep"})
+        self._open_script(f'return MessageBox.question("Close the scene?", "{t}", "Keep", "Discard");')
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._close_all(t, cancel="Keep")
+
+    def test_dialog_with_protected_message_not_clicked(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t, "button": "No"})
+        self._open_script(f'return MessageBox.question("Save changes before closing?", "{t}", "Yes", "No");')
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._close_all(t, cancel="No")
+
+    def test_reopening_dialog_paused_after_five_clicks(self):
+        """A dialog that reopens after every click must not be clicked forever."""
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        before = self._get()["auto_dismissed"]
+        self._add({"title": t, "button": "Retry"})
+        self._open_script(f'''
+            for (var i = 0; i < 20; i++) {{
+                if (MessageBox.question("again", "{t}", "Retry", "Stop") == 1) return i;
+            }}
+            return 20;''')
+        try:
+            time.sleep(4)
+            self.assertEqual(self._dialog().get("title"), t, "loop was not paused")
+            self.assertEqual(self._get()["auto_dismissed"] - before, 5)
+        finally:
+            self._close_all(t, cancel="Stop")
+
     def test_respond_not_counted(self):
         t = self._title()
         before = self._get()

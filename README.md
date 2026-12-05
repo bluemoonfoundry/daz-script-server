@@ -1233,7 +1233,14 @@ curl -X DELETE "http://127.0.0.1:18811/dialog/rules?title=Joint%20Limits" -H "X-
 - Dialogs that can lose work can't get a rule (`409 DIALOG_RULE_PROTECTED`):
   titles containing overwrite, replace, missing, save, delete, discard, quit
   or exit, and the buttons Don't Save, Discard, Replace, Overwrite, Delete,
-  Yes to All and Replace All. These are checked again before every click.
+  Yes to All and Replace All. These are checked again before every click,
+  and a dialog is also never clicked if its message contains one of those
+  words or it offers one of those buttons, so a rule on a generic title
+  ("DAZ Studio") can't answer a save prompt.
+- Each dialog is considered once while it stays open, also after a nested
+  dialog it opened closes. A rule that clicks 5 times within 10 s (a dialog
+  that reopens after every click) is paused and reported as `paused` until
+  you add it again.
 - Every auto-click is logged to the pane and `log.txt`, counted in
   `/metrics` as `dialog_auto_dismissed`, and kept in `recent` (last 20).
 - Rules and the switch are saved per DAZ Studio major version (`scope`), so
