@@ -156,6 +156,52 @@ const QUALITY_PRESETS: Record<string, { maxSamples: number; maxTime: number; qua
 // property write -- MainWindow.getPaneMgr().findPane("DzRenderSettingsPane")
 // .refresh() must be called after any scripted change for the UI to reflect
 // it. Every write in this module does so as standard practice.
+//
+// Script GC frees canvas definitions (dhu.27, confirmed live on 6.26): a canvas
+// has no QObject parent, so once a script holds one, Studio 6's QJSEngine owns
+// it and its garbage collector deletes it while the holder still lists it.
+// getCanvasDefinition(i) then reads null for that entry, and
+// findCanvasDefinition() or clearCanvasDefinitions() crash Studio
+// (ACCESS_VIOLATION in QV4::QObjectWrapper::wrap). So every script here pins
+// each canvas it touches in globalThis.__dazCanvasPins (shared with dazpy, the
+// plugin's /render script and daz-mcp-server; all run in the one persistent
+// engine), finds canvases by walking the list by index, and refuses to create
+// or render canvases while the list holds a freed entry.
+
+/** Shown when the canvas list already holds a freed entry. */
+export function deadCanvasMessage(dead: number): string {
+  return (
+    `DAZ Studio's Iray canvas list holds ${dead} deleted canvas definition(s), freed by a ` +
+    "script that held them; looking canvases up now can crash DAZ Studio. Save the scene " +
+    "and restart DAZ Studio. Don't call clearCanvasDefinitions(): it crashes on the " +
+    "same entries."
+  );
+}
+
+/** JS helpers for the canvases on `holder` (a JS expression naming the holder). */
+function canvasJs(holder: string): string {
+  return `
+        var __canvasPins = globalThis.__dazCanvasPins || (globalThis.__dazCanvasPins = []);
+        function __pinCanvas(c) {
+            if (c && __canvasPins.indexOf(c) < 0) __canvasPins.push(c);
+            return c;
+        }
+        function __unpinDeletedCanvases() {
+            globalThis.__dazCanvasPins = __canvasPins.filter(function(p) {
+                return p && p.name !== undefined;
+            });
+        }
+        function __walkCanvases() {
+            var list = {live: [], byName: {}, dead: 0};
+            var n = ${holder}.getNumCanvasDefinitions();
+            for (var i = 0; i < n; i++) {
+                var c = __pinCanvas(${holder}.getCanvasDefinition(i));
+                if (c) { list.live.push(c); list.byName[c.name] = c; } else list.dead++;
+            }
+            return list;
+        }
+    `;
+}
 
 /** An Iray Canvas definition (extra render pass alongside the beauty image). */
 export interface Canvas {
@@ -726,8 +772,13 @@ export class DazRenderSettings {
             // output always matches this method's documented contract,
             // regardless of what canvases were added or last touched.
             var canvasHolder = ${this.irayRenderOptionsHolderExpr()};
+            ${canvasJs("canvasHolder")}
             if (canvasHolder && canvasHolder.renderToCanvases) {
-                var beautyCanvas = canvasHolder.findCanvasDefinition("Beauty", true);
+                var canvasList = __walkCanvases();
+                if (canvasList.dead) return {success: false, output_path: null, dead_canvases: canvasList.dead};
+                var beautyCanvas = canvasList.byName["Beauty"]
+                    || __pinCanvas(canvasHolder.findCanvasDefinition("Beauty", true));
+                if (!beautyCanvas) return {success: false, output_path: null, beauty_canvas_failed: true};
                 beautyCanvas.canvasType = beautyCanvas.canvasTypeFromString("Beauty");
                 var activeCanvasProp = canvasHolder.findProperty("Active Canvas");
                 if (activeCanvasProp) activeCanvasProp.setValueFromString("Beauty");
@@ -757,7 +808,18 @@ export class DazRenderSettings {
                 output_path: mgr.getRenderOptions().renderImgFilename
             };
         `);
-    const result = ((await this.client.execute(script)).value as { success?: boolean; output_path?: string | null } | null) ?? {};
+    const result = ((await this.client.execute(script)).value as {
+      success?: boolean;
+      output_path?: string | null;
+      dead_canvases?: number;
+      beauty_canvas_failed?: boolean;
+    } | null) ?? {};
+    if (result.dead_canvases) throw new RenderError(deadCanvasMessage(result.dead_canvases));
+    if (result.beauty_canvas_failed) {
+      throw new RenderError(
+        "DAZ Studio did not create the Beauty canvas (findCanvasDefinition returned null); nothing was rendered.",
+      );
+    }
     return {
       success: Boolean(result.success ?? false),
       outputPath: result.output_path ?? null,
@@ -854,15 +916,18 @@ export class DazRenderSettings {
     await this.client.execute(script);
   }
 
-  /** List the Iray Canvases currently configured on the active render. */
+  /**
+   * List the Iray Canvases currently configured on the active render.
+   * Entries the script engine has already freed (see {@link deadCanvasMessage}) are left out.
+   */
   async listCanvases(): Promise<Canvas[]> {
     const script = ScriptBuilder.iife(`
             var holder = ${this.irayRenderOptionsHolderExpr()};
             if (!holder) return [];
-            var result = [];
-            var n = holder.getNumCanvasDefinitions();
-            for (var i = 0; i < n; i++) {
-                var c = holder.getCanvasDefinition(i);
+            ${canvasJs("holder")}
+            var live = __walkCanvases().live, result = [];
+            for (var i = 0; i < live.length; i++) {
+                var c = live[i];
                 result.push({
                     name: c.name,
                     canvasType: c.canvasTypeToString(c.canvasType),
@@ -885,13 +950,19 @@ export class DazRenderSettings {
    * `"Distance"`, `"Depth"`, `"MaterialTag"`, `"MaterialID"`, `"ObjectID"`,
    * `"Normal"`, `"TextureCoordinate"`, `"BSDFWeight"`,
    * `"ConvergenceHeatmap"`, `"PostToon"`, `"WorldPosition"`.
-   * @throws RenderError If the render manager or Iray property holder is unavailable.
+   * @throws RenderError If the render manager or Iray property holder is
+   * unavailable, the canvas list holds a freed entry, or Studio does not create the canvas.
    */
   async addCanvas(name: string, canvasType: string): Promise<Canvas> {
     const script = ScriptBuilder.iife(`
             var holder = ${this.irayRenderOptionsHolderExpr()};
             if (!holder) return null;
-            var c = holder.findCanvasDefinition(${ScriptBuilder.escapeString(name)}, true);
+            ${canvasJs("holder")}
+            var list = __walkCanvases();
+            if (list.dead) return {dead_canvases: list.dead};
+            var c = list.byName[${ScriptBuilder.escapeString(name)}]
+                || __pinCanvas(holder.findCanvasDefinition(${ScriptBuilder.escapeString(name)}, true));
+            if (!c) return {create_failed: true};
             c.canvasType = c.canvasTypeFromString(${ScriptBuilder.escapeString(canvasType)});
             ${DazRenderSettings.refreshRenderSettingsPaneScript()}
             return {
@@ -900,9 +971,15 @@ export class DazRenderSettings {
                 index: c.index
             };
         `);
-    const result = (await this.client.execute(script)).value as Canvas | null;
+    const result = (await this.client.execute(script)).value as
+      | (Canvas & { dead_canvases?: number; create_failed?: boolean })
+      | null;
     if (result === null) {
       throw new RenderError("Failed to add canvas: render manager or Iray property holder unavailable");
+    }
+    if (result.dead_canvases) throw new RenderError(deadCanvasMessage(result.dead_canvases));
+    if (result.create_failed) {
+      throw new RenderError(`DAZ Studio did not create canvas "${name}" (findCanvasDefinition returned null)`);
     }
     return result;
   }
@@ -915,9 +992,11 @@ export class DazRenderSettings {
     const script = ScriptBuilder.iife(`
             var holder = ${this.irayRenderOptionsHolderExpr()};
             if (!holder) return false;
-            var c = holder.findCanvasDefinition(${ScriptBuilder.escapeString(name)}, false);
+            ${canvasJs("holder")}
+            var c = __walkCanvases().byName[${ScriptBuilder.escapeString(name)}];
             if (!c) return false;
             holder.removeCanvasDefinition(c);
+            __unpinDeletedCanvases();
             ${DazRenderSettings.refreshRenderSettingsPaneScript()}
             return true;
         `);

@@ -43,10 +43,17 @@ static const char* requireRenderOutputJs =
 // live; dazpy/_render.py canvas_output_paths uses the same convention) and
 // scripts can't query that path, so derive it from the canvas definitions and
 // keep the files that exist. Never throws: canvases are extra.
+//
+// Each canvas it reads is pinned in globalThis.__dazCanvasPins (dhu.27): a
+// canvas definition has no QObject parent, so once a script holds one, Studio
+// 6's QJSEngine owns it and its GC deletes it while the holder still lists it,
+// and the next findCanvasDefinition() crashes Studio. dazpy, daz-ts and
+// daz-mcp-server pin into the same list; all run in this persistent engine.
 static const char* canvasOutputsJs =
     "  function _canvasOutputs(path) {\n"
     "    var out = [];\n"
     "    try {\n"
+    "      var pins = globalThis.__dazCanvasPins || (globalThis.__dazCanvasPins = []);\n"
     "      var objs = App.getRenderMgr().getRenderElementObjects() || [], h = null;\n"
     "      for (var i = 0; i < objs.length; i++)\n"
     "        if (objs[i] && objs[i].className() == \"DzIrayPropertyHolder\") { h = objs[i]; break; }\n"
@@ -59,6 +66,7 @@ static const char* canvasOutputsJs =
     "      for (var c = 0; c < h.getNumCanvasDefinitions(); c++) {\n"
     "        var def = h.getCanvasDefinition(c);\n"
     "        if (!def) continue;\n"
+    "        if (pins.indexOf(def) < 0) pins.push(def);\n"
     "        var name = String(def.name), type = String(def.canvasTypeToString(def.canvasType));\n"
     "        var exr = dir + base + \"_canvases\" + sep + base + \"-\" + name + \"-\" + type + \".exr\";\n"
     "        if (new DzFileInfo(exr).exists()) out.push({path: exr, name: name, type: type});\n"

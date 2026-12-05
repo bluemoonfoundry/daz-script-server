@@ -90,6 +90,16 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- Iray canvases could crash DAZ Studio 6 (daz-mcp-server-dhu.27). A canvas
+  definition has no Qt parent, so once a script had touched one, the script
+  engine's garbage collector freed it while Render Settings still listed it;
+  the next `findCanvasDefinition` crashed in `QV4::QObjectWrapper::wrap`.
+  dazpy `list_canvases` / `add_canvas` / `remove_canvas` / `render`, the
+  daz-ts equivalents and the plugin's `/render` canvas listing now keep every
+  canvas they touch referenced in `globalThis.__dazCanvasPins` (shared with
+  daz-mcp-server), find canvases by walking the list, and raise
+  `RenderError` asking for a Studio restart when the list already holds a
+  freed entry. `list_canvases` leaves freed entries out.
 - dazpy `impostor`: removing a baked source (`remove_source=True`) and
   `crowd_scene.remove_crowd()` use Studio's own Delete action on the selected
   root. `Scene.removeNode()` from a script took 40-90 s per figure-level node
