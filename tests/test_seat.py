@@ -446,22 +446,23 @@ def cushion_sofa(n=3, width=60.0, seam=3.0, depth=44.0):
     return verts
 
 
-def deep_back_sofa():
+def deep_back_sofa(arm_inner=100.0, shift=0.0):
     """A sofa shaped like a real one: three 46 cm cushions (x -54..0, z -90..90)
     on a wider 15 cm base, chunky 66 cm arms (102 x 24 cm, wider than most)
     with a low lip at their front, and a
     deep back cushion block (x 0..46) whose flat top at 88 cm is about as wide
-    as the seat. Its front face fills every band from the base to the top."""
+    as the seat. Its front face fills every band from the base to the top.
+    *arm_inner* is |z| of the arms' inner faces; *shift* moves it all along z."""
     verts = []
     for a, b in ((-90, -32), (-28, 28), (32, 90)):
         verts += grid(-54, -2, a, b, 46, step=4, dome=1.0)
     verts += grid(-56, 46, -124, 124, 15, step=4)  # base, wider than everything
-    for z0, z1 in ((-124, -100), (100, 124)):  # 10 cm clear of the end cushions, as on the live sofa
+    for z0, z1 in ((-124, -arm_inner), (arm_inner, 124)):  # 10 cm clear of the end cushions, as on the live sofa
         verts += grid(-56, 46, z0, z1, 66, step=4)  # arms
         verts += grid(-58, -56, z0, z1, 44, step=2)  # the arm's front lip, at seat height
     verts += grid(2, 46, -96, 96, 88, step=4)  # back cushion top
     verts += [(0.0, y, z) for y in range(15, 89, 2) for z in range(-96, 97, 4)]  # its front face
-    return verts
+    return [(x, y, z + shift) for x, y, z in verts]
 
 
 class SeatSpotTests(unittest.TestCase):
@@ -475,6 +476,16 @@ class SeatSpotTests(unittest.TestCase):
         for seat, z in zip(seats, (61.0, 0.0, -61.0)):  # the arm lips do not widen the end seats
             self.assertAlmostEqual(seat.center[1], z, delta=5.0)
 
+
+    def test_back_direction_ignores_arms_close_beside_the_seat(self):
+        # Arms 2-7 cm clear of the end cushions, at every phase of the 4 cm
+        # cell grid: mirrored arms count both or neither, never one (dhu.29).
+        for arm_inner in (92.0, 93.0, 94.0, 95.0, 96.0, 97.0):
+            for shift in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5):
+                with self.subTest(arm_inner=arm_inner, shift=shift):
+                    back = find_seat_surface(deep_back_sofa(arm_inner, shift)).back_direction
+                    angle = math.degrees(math.atan2(back[1], back[0]))
+                    self.assertLess(abs(angle), 5.0)
 
     def test_cushion_seams_split_the_seats(self):
         surface = find_seat_surface(cushion_sofa(3))

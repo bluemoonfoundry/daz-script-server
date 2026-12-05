@@ -44,6 +44,9 @@ MIN_SEAT_AREA_CM2 = 600.0
 AREA_SHARE = 0.5
 #: Of the bands with a backrest beside them, the seat is the highest at least this share as wide as the widest.
 BACKED_AREA_SHARE = 0.8
+#: Tall cells one cell past one side of a seat are an arm rest's mirror image, not a backrest, when the
+#: opposite side has none there but at least this share as many one cell further out.
+MIRROR_RUN_SHARE = 0.5
 #: A surface is everything within this many cm of the chosen band.
 SURFACE_SLAB_CM = 8.0
 
@@ -491,15 +494,19 @@ def find_seat_surface(
         slab_high = band_high + SURFACE_SLAB_CM
         heights: dict[Cell, float] = {}
         rising: set[Cell] = set()
-        tall: set[Cell] = set()  # one cell wider, to catch a backrest standing just behind the seat
+        # One cell wider, to catch a backrest standing just behind the seat;
+        # two, to tell an arm rest's mirror image apart (see _back_direction).
+        tall: set[Cell] = set()
         for x, y, z in points:
             if y < slab_low:
                 continue
             c = _cell_of(x, z, cell)
-            if not (i_lo - 1 <= c[0] <= i_hi + 1 and k_lo - 1 <= c[1] <= k_hi + 1):
+            if not (i_lo - 2 <= c[0] <= i_hi + 2 and k_lo - 2 <= c[1] <= k_hi + 2):
                 continue
             if y > slab_high + SURFACE_SLAB_CM:
                 tall.add(c)
+            if not (i_lo - 1 <= c[0] <= i_hi + 1 and k_lo - 1 <= c[1] <= k_hi + 1):
+                continue
             if not (i_lo <= c[0] <= i_hi and k_lo <= c[1] <= k_hi):
                 continue
             if y > slab_high:
@@ -534,7 +541,7 @@ def find_seat_surface(
             band=(band_low, band_high),
             prop_bottom=bottom,
             prop_top=top,
-            back_direction=_back_direction(tall, cx, cz, cell),
+            back_direction=_back_direction(tall, (i_lo, i_hi, k_lo, k_hi), cx, cz, cell),
             thickness=thickness,
         )
 
@@ -563,18 +570,41 @@ def _height_near(heights: dict[Cell, float], x: float, z: float, cell: float) ->
     return heights[nearest]
 
 
-def _back_direction(tall: set[Cell], cx: float, cz: float, cell: float) -> tuple[float, float] | None:
+def _back_direction(
+    tall: set[Cell], box: tuple[int, int, int, int], cx: float, cz: float, cell: float,
+) -> tuple[float, float] | None:
     """Direction from the seat centre toward the cells that rise well above it (the backrest).
 
-    *tall* holds the floor cells, within the seat's outline grown by one cell,
-    that have a vertex well above the surface. Cells, not vertices, are
-    averaged: a low-poly backrest's vertices bunch at its corners and would
-    pull the direction sideways.
+    *tall* holds the floor cells, within the seat's outline *box*
+    ``(i_lo, i_hi, k_lo, k_hi)`` grown by two cells, that have a vertex well
+    above the surface. Those within one cell are averaged: cells, not
+    vertices, since a low-poly backrest's vertices bunch at its corners and
+    would pull the direction sideways.
+
+    Arm rests a few cm beside the seat cancel out, except when the cell
+    boundaries put one in the first ring of cells past the outline and its
+    mirror image in the second: that one-sided arm would pull the direction
+    toward it, so a side whose first ring is matched by a comparable run in
+    the opposite side's second ring is dropped (dhu.29).
     """
-    if not tall:
+    i_lo, i_hi, k_lo, k_hi = box
+    sides = (  # (ring1, ring2) cell tests, in opposite pairs
+        (lambda c: c[0] == i_lo - 1 and k_lo <= c[1] <= k_hi, lambda c: c[0] == i_lo - 2 and k_lo <= c[1] <= k_hi),
+        (lambda c: c[0] == i_hi + 1 and k_lo <= c[1] <= k_hi, lambda c: c[0] == i_hi + 2 and k_lo <= c[1] <= k_hi),
+        (lambda c: c[1] == k_lo - 1 and i_lo <= c[0] <= i_hi, lambda c: c[1] == k_lo - 2 and i_lo <= c[0] <= i_hi),
+        (lambda c: c[1] == k_hi + 1 and i_lo <= c[0] <= i_hi, lambda c: c[1] == k_hi + 2 and i_lo <= c[0] <= i_hi),
+    )
+    rings = [({c for c in tall if r1(c)}, {c for c in tall if r2(c)}) for r1, r2 in sides]
+    near = {c for c in tall if i_lo - 1 <= c[0] <= i_hi + 1 and k_lo - 1 <= c[1] <= k_hi + 1}
+    for a, b in ((0, 1), (1, 0), (2, 3), (3, 2)):
+        ring1, _ = rings[a]
+        other1, other2 = rings[b]
+        if ring1 and not other1 and len(other2) >= MIRROR_RUN_SHARE * len(ring1):
+            near -= ring1
+    if not near:
         return None
-    dx = sum((i + 0.5) * cell for i, _ in tall) / len(tall) - cx
-    dz = sum((k + 0.5) * cell for _, k in tall) / len(tall) - cz
+    dx = sum((i + 0.5) * cell for i, _ in near) / len(near) - cx
+    dz = sum((k + 0.5) * cell for _, k in near) / len(near) - cz
     length = math.hypot(dx, dz)
     if length < cell:
         return None  # rises all round (a tub) or straight up the middle

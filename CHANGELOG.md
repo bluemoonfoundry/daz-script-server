@@ -136,6 +136,11 @@ All notable changes to DazScript Server are documented here.
   change re-fits clothing). Live on Genesis 9: all three seats and two `near`
   points pass with a 0.0 cm gap and no penetration; clothed, the trousers
   rest 0.56 cm into the cushion, inside the 1 cm limit. (daz-mcp-server-dhu.24)
+  Arm rests a few cm beside the end cushions no longer skew the backrest
+  direction: depending on where the 4 cm cell boundaries fell, one arm could
+  count and its mirror image not, turning the back 43 degrees off. An arm
+  matched by its mirror one cell further out on the other side is now left out.
+  (daz-mcp-server-dhu.29)
 
 ### Fixed
 
