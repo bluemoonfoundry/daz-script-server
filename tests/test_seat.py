@@ -243,10 +243,17 @@ class _FakeClient:
         return _FakeFrames(verts, (px + dx, py + dy, pz + dz))
 
 
+def _y_quat(degrees):
+    """A Y turn as Studio's getWSRot() returns it: the conjugate of the usual form."""
+    h = math.radians(degrees) / 2.0
+    return {"x": 0.0, "y": -math.sin(h), "z": 0.0, "w": math.cos(h)}
+
+
 class _FakeNode:
-    def __init__(self, euler=(0.0, 0.0, 0.0)):
+    def __init__(self, euler=(0.0, 0.0, 0.0), world_yaw=None):
         self.local_euler = euler
         self.rotations = []
+        self.rotation = _y_quat(euler[1] if world_yaw is None else world_yaw)
 
     def set_rotation(self, x, y, z):
         self.rotations.append((x, y, z))
@@ -256,13 +263,13 @@ class _FakeNode:
 class _FakeScene:
     frame = 0
 
-    def __init__(self, prop_yaw=0.0):
+    def __init__(self, prop_yaw=0.0, prop_world_yaw=None):
         self.figure = buttocks((0.0, 0.0), 0.0)  # sitting pose, at the origin
         self.pelvis = (0.0, 11.0, 0.0)
         self.offset = (0.0, 0.0, 0.0)
         self._client = _FakeClient(self)
         self.recipes = []
-        self.prop = _FakeNode((0.0, prop_yaw, 0.0))
+        self.prop = _FakeNode((0.0, prop_yaw, 0.0), world_yaw=prop_world_yaw)
         self.skeleton = _FakeNode()
 
     def resolve_node(self, ref):
@@ -515,6 +522,55 @@ class SeatSpotTests(unittest.TestCase):
         result = SitOnTests().sit(turned, _FakeScene(prop_yaw=yaw))
         self.assertTrue(result.plan.against_back)
         self.assertAlmostEqual(result.yaw_degrees, yaw - 90.0)  # facing the sofa's -X, turned
+        self.assertEqual(result.plan.seat_count, 3)
+
+    def test_world_yaw(self):
+        from dazpy.seat import _world_yaw
+
+        def quat(axis, degrees):
+            h = math.radians(degrees) / 2.0
+            q = {"x": 0.0, "y": 0.0, "z": 0.0, "w": math.cos(h)}
+            q[axis] = math.sin(h)
+            return q
+
+        def mul(a, b):  # Hamilton product: b's rotation, then a's
+            return {"w": a["w"] * b["w"] - a["x"] * b["x"] - a["y"] * b["y"] - a["z"] * b["z"],
+                    "x": a["w"] * b["x"] + a["x"] * b["w"] + a["y"] * b["z"] - a["z"] * b["y"],
+                    "y": a["w"] * b["y"] - a["x"] * b["z"] + a["y"] * b["w"] + a["z"] * b["x"],
+                    "z": a["w"] * b["z"] + a["x"] * b["y"] - a["y"] * b["x"] + a["z"] * b["w"]}
+
+        class Node:  # holds the rotation as Studio reports it: conjugated
+            def __init__(self, rotation, local_euler=(0.0, 0.0, 0.0)):
+                self.local_euler = local_euler
+                self.rotation = None if rotation is None else {
+                    "x": -rotation["x"], "y": -rotation["y"], "z": -rotation["z"], "w": rotation["w"]}
+
+        # what Studio 6.26 returned for a node rotated X 20, Y 40
+        studio = {"w": 0.92541659780642, "x": -0.163175900866952, "y": -0.336824042811348, "z": 0.0593911615046344}
+        tilted = Node(None)
+        tilted.rotation = studio
+        self.assertAlmostEqual(_world_yaw(tilted), 40.0, places=4)
+
+        self.assertAlmostEqual(_world_yaw(Node(quat("y", 30.0))), 30.0)
+        self.assertAlmostEqual(_world_yaw(Node(quat("y", -135.0))), -135.0)
+        # turned 40 about Y, then tipped 20 about its own X: the yaw stays 40
+        self.assertAlmostEqual(_world_yaw(Node(mul(quat("y", 40.0), quat("x", 20.0)))), 40.0)
+        # +Z straight up: the yaw comes from +X
+        self.assertAlmostEqual(_world_yaw(Node(mul(quat("y", 25.0), quat("x", -90.0)))), 25.0)
+        # no world rotation to read: the local Y control
+        self.assertAlmostEqual(_world_yaw(Node(None, (0.0, 15.0, 0.0))), 15.0)
+
+    def test_sit_on_uses_the_props_world_yaw(self):
+        # The sofa unturned under a group turned 30 degrees: its local Y
+        # rotation is 0, its world yaw 30 (dhu.34).
+        yaw = 30.0
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        turned = [(x * c + z * s, y, -x * s + z * c) for x, y, z in deep_back_sofa()]
+        scene = _FakeScene(prop_yaw=0.0, prop_world_yaw=yaw)
+        result = SitOnTests().sit(turned, scene)
+        self.assertAlmostEqual(result.surface.yaw, yaw)
+        self.assertTrue(result.plan.against_back)
+        self.assertAlmostEqual(result.yaw_degrees, yaw - 90.0)
         self.assertEqual(result.plan.seat_count, 3)
 
     def test_cushion_seams_split_the_seats(self):

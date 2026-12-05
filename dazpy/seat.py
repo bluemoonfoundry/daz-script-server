@@ -29,6 +29,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .math3 import Quat, Vec3
+
 Point = tuple[float, float, float]
 Cell = tuple[int, int]
 
@@ -136,7 +138,7 @@ class SeatSurface:
         thickness: Median depth from the top to the underside over interior
             cells, in cm (a mattress, a cushion over its seat pan), or ``None``
             when the surface is a single sheet with nothing under it.
-        yaw: The prop's Y rotation, in degrees, that the :attr:`heights` grid
+        yaw: The prop's world yaw, in degrees, that the :attr:`heights` grid
             is aligned with. Every method takes and returns world coordinates.
     """
 
@@ -462,7 +464,8 @@ def find_seat_surface(
         footprint: Optional ``(min_x, min_z, max_x, max_z)``: only vertices
             above this floor rectangle count (one seat of several props
             merged in one node, say).
-        yaw: The prop's Y rotation, in degrees. The floor-plan grid is laid
+        yaw: The prop's world yaw, in degrees (a parent group's turn
+            included). The floor-plan grid is laid
             out along the prop's own axes: on a grid along the world axes, a
             turned sofa's seat outline takes in a wedge of its diagonal
             backrest at one end and the back direction leans that way.
@@ -842,6 +845,26 @@ def _yaw_of(direction: tuple[float, float]) -> float:
     return math.degrees(math.atan2(direction[0], direction[1]))
 
 
+def _world_yaw(node: Any) -> float:
+    """A node's world yaw, in degrees: the Y rotation that turns +Z to where
+    the node's +Z points, seen from above.
+
+    Reads the world rotation, so a parent group's turn counts and X/Z
+    rotations do not leak into the yaw the way the local Y control would.
+    Falls back to the node's +X when +Z points straight up or down, and to
+    the local Y rotation when the world rotation cannot be read.
+    """
+    q = getattr(node, "rotation", None)
+    if isinstance(q, dict) and all(k in q for k in "xyzw"):
+        rot = Quat.from_dz(q)  # a DzQuat is the conjugate (live-checked: parent 30 + child 10 reads 40)
+        for axis, yaw_of in ((Vec3(0.0, 0.0, 1.0), lambda v: (v.x, v.z)),    # +Z
+                             (Vec3(1.0, 0.0, 0.0), lambda v: (-v.z, v.x))):  # +X, +Z vertical
+            sx, cz = yaw_of(rot.rotate(axis))
+            if math.hypot(sx, cz) > 1e-6:
+                return math.degrees(math.atan2(sx, cz))
+    return float((getattr(node, "local_euler", None) or (0.0, 0.0, 0.0))[1])
+
+
 def _angle_between(a: float, b: float) -> float:
     return abs((a - b + 180.0) % 360.0 - 180.0)
 
@@ -913,7 +936,7 @@ def plan_sit(
         figure_vertices: The figure's world-space vertices, in its sitting pose.
         pelvis: Its pelvis bone origin.
         figure_yaw: The figure's current Y rotation, in degrees.
-        prop_yaw: The prop's Y rotation, in degrees.
+        prop_yaw: The prop's world yaw, in degrees.
         turn: Try other facings than the current one.
         seat: Seat index from the seated figure's left (0) to its right;
             negative counts from the right. Facings with fewer seats are
@@ -1241,7 +1264,7 @@ def _sit_on(
 ) -> SitResult:
     from ._interaction_recipes import build_sit_recipe
 
-    prop_yaw = (scene.resolve_node(prop).local_euler or (0.0, 0.0, 0.0))[1]
+    prop_yaw = _world_yaw(scene.resolve_node(prop))
     surface = find_seat_surface(prop_vertices(scene, prop), footprint=footprint, yaw=prop_yaw)
     if surface is None:
         raise ValueError(f"no seat surface found on {prop!r}: no flat band wide enough to sit on")

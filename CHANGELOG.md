@@ -151,6 +151,12 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- dazpy `sit_on()`: the prop's yaw came from its local Y rotation, so a
+  chair or sofa unturned under a turned group (or one whose X/Z rotation
+  turns its facing) was gridded along the wrong axes and the back direction
+  drifted the way dhu.33 measured. It is now read from the prop's world
+  rotation: the direction its +Z points, seen from above.
+  (daz-mcp-server-dhu.34)
 - Iray canvases could crash DAZ Studio 6 (daz-mcp-server-dhu.27). A canvas
   definition has no Qt parent, so once a script had touched one, the script
   engine's garbage collector freed it while Render Settings still listed it;
