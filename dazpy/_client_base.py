@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import urllib.parse
 from typing import Any, Protocol
 from collections.abc import Callable, Mapping
 
@@ -213,6 +214,21 @@ def _dialog_respond_payload(button: str, title: str | None) -> dict:
     if title is not None:
         payload["title"] = title
     return payload
+
+
+def _dialog_rule_payload(title: str, button: str) -> dict:
+    """Body for ``POST /dialog/rules``; refuses empty fields up front."""
+    for name, value in (("title", title), ("button", button)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be a non-empty string (copy it from dialog())")
+    return {"title": title.strip(), "button": button.strip()}
+
+
+def _dialog_rule_path(title: str) -> str:
+    """Path for ``DELETE /dialog/rules?title=...``; refuses an empty title."""
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("title must be a non-empty string")
+    return "/dialog/rules?title=" + urllib.parse.quote(title.strip(), safe="")
 
 
 def _job_headers(idempotency_key: str | None, correlation_id: str | None) -> dict:

@@ -1009,6 +1009,50 @@ class TestDialog(unittest.TestCase):
         self.assertIn("buttons: Yes, No", ctx.exception.detail)
         self.assertNotIsInstance(ctx.exception, exceptions.ModalBlockedError)
 
+    # ── dialog auto-dismiss rules (dhu.2) ──
+
+    def test_dialog_rules_get(self):
+        body = {"success": True, "enabled": False, "scope": "Studio6", "rules": [],
+                "recent": [], "auto_dismissed": 0}
+        client = self._client(json_data=body)
+        self.assertEqual(client.dialog_rules(), body)
+        self.assertEqual(client._session.get.call_args.args[0], "http://127.0.0.1:18811/dialog/rules")
+
+    def test_add_dialog_rule_posts_stripped(self):
+        client = self._client(json_data={"success": True, "enabled": False})
+        client.add_dialog_rule(" Joint Limits ", " No ")
+        call = client._session.post.call_args
+        self.assertEqual(call.args[0], "http://127.0.0.1:18811/dialog/rules")
+        self.assertEqual(call.kwargs["json"], {"title": "Joint Limits", "button": "No"})
+
+    def test_add_dialog_rule_empty_raises(self):
+        client = self._client()
+        for title, button in (("", "No"), ("Joint Limits", "  ")):
+            with self.assertRaises(ValueError):
+                client.add_dialog_rule(title, button)
+        client._session.post.assert_not_called()
+
+    def test_remove_dialog_rule_encodes_title(self):
+        client = self._client(json_data={"success": True, "removed": True})
+        client._session.delete.return_value = client._session.get.return_value
+        self.assertEqual(client.remove_dialog_rule("A & B?"), {"success": True, "removed": True})
+        self.assertEqual(client._session.delete.call_args.args[0],
+                         "http://127.0.0.1:18811/dialog/rules?title=A%20%26%20B%3F")
+
+    def test_remove_dialog_rule_empty_raises(self):
+        client = self._client()
+        with self.assertRaises(ValueError):
+            client.remove_dialog_rule(" ")
+        client._session.delete.assert_not_called()
+
+    def test_add_dialog_rule_protected_maps_409(self):
+        body = {"success": False, "error_code": "DIALOG_RULE_PROTECTED", "error": "no",
+                "retryable": False, "detail": 'title contains "overwrite"'}
+        client = self._client(status_code=409, json_data=body)
+        with self.assertRaises(exceptions.ServerResponseError) as ctx:
+            client.add_dialog_rule("Overwrite?", "No")
+        self.assertEqual(ctx.exception.error_code, "DIALOG_RULE_PROTECTED")
+
     def test_423_raises_modal_blocked_error_with_snapshot(self):
         body = {"success": False, "error_code": "MODAL_BLOCKED",
                 "error": "DAZ Studio is blocked on a modal dialog waiting for user input: Save Changes?",

@@ -36,6 +36,8 @@ from ._client_base import (
     _bytes_or_file,
     _cancel_route,
     _dialog_respond_payload,
+    _dialog_rule_path,
+    _dialog_rule_payload,
     _events_params,
     _job_headers,
     _json_ok,
@@ -543,6 +545,18 @@ class AsyncDazClient(_BaseClient):
     async def respond_to_dialog(self, button: str, *, title: str | None = None) -> dict:
         """See :meth:`dazpy.DazClient.respond_to_dialog`."""
         return _json_ok(await self._post("/dialog/respond", _dialog_respond_payload(button, title)))
+
+    async def dialog_rules(self) -> dict:
+        """See :meth:`dazpy.DazClient.dialog_rules`."""
+        return _json_ok(await self._get("/dialog/rules"))
+
+    async def add_dialog_rule(self, title: str, button: str) -> dict:
+        """See :meth:`dazpy.DazClient.add_dialog_rule`."""
+        return _json_ok(await self._post("/dialog/rules", _dialog_rule_payload(title, button)))
+
+    async def remove_dialog_rule(self, title: str) -> dict:
+        """See :meth:`dazpy.DazClient.remove_dialog_rule`."""
+        return _json_ok(await self._delete(_dialog_rule_path(title)))
 
 
 def _aiter_sse_events(resp: httpx.Response):

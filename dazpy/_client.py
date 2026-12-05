@@ -33,6 +33,8 @@ from ._client_base import (  # noqa: F401
     _bytes_or_file,
     _cancel_route,
     _dialog_respond_payload,
+    _dialog_rule_path,
+    _dialog_rule_payload,
     _events_params,
     _is_artifact_refusal,
     _job_headers,
@@ -1029,3 +1031,49 @@ class DazClient(_BaseClient):
             AuthenticationError: On HTTP 401/403.
         """
         return _json_ok(self._post("/dialog/respond", _dialog_respond_payload(button, title)))
+
+    def dialog_rules(self) -> dict:
+        """Return the dialog auto-dismiss rules, from ``GET /dialog/rules``.
+
+        Keys: ``enabled`` (whether rules fire; only a person can turn this on,
+        with "Auto-dismiss known dialogs using rules" in the DazScriptServer
+        pane), ``scope`` (``"Studio4"`` or ``"Studio6"``: each major version
+        keeps its own list), ``rules`` (``title``, ``button``, ``added_at``),
+        ``recent`` (the last 20 auto-clicks) and ``auto_dismissed`` (count since
+        the plugin started). Answers while Studio is blocked on a dialog.
+
+        Raises:
+            AuthenticationError: On HTTP 401/403.
+            ServerResponseError: On HTTP 404 from a server without this route.
+        """
+        return _json_ok(self._get("/dialog/rules"))
+
+    def add_dialog_rule(self, title: str, button: str) -> dict:
+        """Save "when a dialog titled *title* opens, click *button*".
+
+        Copy both from :meth:`dialog`; matching is exact. A rule for a title
+        that already has one replaces its button. Rules fire only while a
+        person has ticked "Auto-dismiss known dialogs using rules" in the
+        DazScriptServer pane; the returned ``enabled`` says whether they do.
+        Returns ``{"success", "rule", "replaced", "enabled"}``.
+
+        Raises:
+            ValueError: *title* or *button* is empty.
+            ServerResponseError: HTTP 409 ``DIALOG_RULE_PROTECTED`` (the dialog
+                can lose work: overwrite, missing files, save prompts, ...) or
+                ``DIALOG_RULE_LIMIT`` (50 rules); HTTP 400 on bad input; HTTP
+                404 from a server without this route.
+            AuthenticationError: On HTTP 401/403.
+        """
+        return _json_ok(self._post("/dialog/rules", _dialog_rule_payload(title, button)))
+
+    def remove_dialog_rule(self, title: str) -> dict:
+        """Remove the rule for *title*. Returns ``{"success", "removed"}``;
+        ``removed`` is false when no rule had that title.
+
+        Raises:
+            ValueError: *title* is empty.
+            ServerResponseError: HTTP 404 from a server without this route.
+            AuthenticationError: On HTTP 401/403.
+        """
+        return _json_ok(self._delete(_dialog_rule_path(title)))
