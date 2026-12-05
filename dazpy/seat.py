@@ -57,8 +57,13 @@ MAX_PELVIS_GAP_CM = 2.0
 MAX_PENETRATION_CM = 1.0
 #: Figure vertices this far below the surface are under the seat (tucked lower legs), not in it.
 PENETRATION_DEPTH_CM = 12.0
+#: fit_check fails when more figure vertices than this are inside the rest of the prop (an arm rest, the backrest).
+MAX_OBSTACLE_VERTICES = 10
 #: Radius around the pelvis bone, in the floor plane, that counts as the buttocks.
 PELVIS_RADIUS_CM = 12.0
+#: With a facing given, skin further than this in front of the pelvis bone is thigh, not buttocks, in cm:
+#: in a perched pose the thighs slope down and their underside is the lowest skin near the pelvis.
+BUTTOCK_FORWARD_CM = 2.0
 #: Seated, the buttocks are 10-20 cm under the pelvis bone; skin further down under it is the feet of a standing figure.
 MAX_SEATED_CLEARANCE_CM = 35.0
 #: Penetration depth never goes below this, however thin the measured seat, in cm.
@@ -140,6 +145,10 @@ class SeatSurface:
             when the surface is a single sheet with nothing under it.
         yaw: The prop's world yaw, in degrees, that the :attr:`heights` grid
             is aligned with. Every method takes and returns world coordinates.
+        obstacles: The rest of the prop that rises above the surface (arm
+            rests, the backrest): ``(lowest, top)`` vertex height per cell,
+            gridded like :attr:`heights`, for cells not on the surface. See
+            :meth:`obstacle_span`.
     """
 
     height: float
@@ -153,6 +162,7 @@ class SeatSurface:
     back_direction: tuple[float, float] | None = None
     thickness: float | None = None
     yaw: float = 0.0
+    obstacles: dict[Cell, tuple[float, float]] = field(default_factory=dict, repr=False)
 
     def to_frame(self, x: float, z: float) -> tuple[float, float]:
         """World floor point ``(x, z)`` in the prop's frame, the one :attr:`heights` is gridded in."""
@@ -178,6 +188,23 @@ class SeatSurface:
     def height_at(self, x: float, z: float) -> float | None:
         """Surface height above floor point ``(x, z)``, or ``None`` off the surface."""
         return self.heights.get(_cell_of(*self.to_frame(x, z), self.cell))
+
+    def obstacle_span(self, x: float, z: float) -> tuple[float, float] | None:
+        """``(lowest, top)`` of the prop part (arm rest, backrest) above floor point ``(x, z)``, or ``None``.
+
+        The part is taken as solid between its lowest and top vertex in that
+        cell: a boxy arm rest's sides are vertical, so its vertices sit at the
+        top and the floor with nothing between, while an open arm rail spans
+        only the rail. Cells next to the surface do not count, so skin against
+        the front of a backrest or the inside of an arm is not inside it.
+        """
+        i, k = _cell_of(*self.to_frame(x, z), self.cell)
+        span = self.obstacles.get((i, k))
+        if span is None:
+            return None
+        if any((i + di, k + dk) in self.heights for di in (-1, 0, 1) for dk in (-1, 0, 1)):
+            return None
+        return span
 
     def is_interior(self, x: float, z: float) -> bool:
         """Whether ``(x, z)`` is over the surface and so are its four neighbouring cells.
@@ -323,6 +350,7 @@ class SeatSurface:
             "cell": self.cell,
             "thickness": self.thickness,
             "yaw": self.yaw,
+            "obstacle_cells": len(self.obstacles),
         }
 
 
@@ -339,8 +367,23 @@ class FitCheck:
             :meth:`SeatSurface.is_interior`), and vertices deeper than
             :attr:`SeatSurface.penetration_depth` are under the seat.
         penetrating_vertices: How many vertices sink in more than the limit.
+        obstacle_vertices: How many vertices are inside the rest of the prop
+            (legs through an arm rest), see :meth:`SeatSurface.obstacle_span`.
         max_gap: The ``pelvis_gap`` limit used.
         max_penetration: The ``penetration`` limit used.
+        max_obstacle_vertices: The ``obstacle_vertices`` limit used.
+        floor: Floor height the feet are checked against, or ``None`` when
+            not checked. :func:`sit_on` uses the prop's bottom.
+        floor_gap: Lowest point of the figure, and in :func:`sit_on` of what
+            it wears, minus :attr:`floor`, in cm: negative goes through the
+            floor (heels under legs longer than the seat is high), positive
+            dangles. ``None`` when the floor is not checked.
+        lowest_node: Label of the node that holds the lowest point (the
+            figure, or the shoes it wears), when known.
+
+    The floor does not count toward :attr:`passed`, which is about the seat:
+    a prop off the ground (a swing) has no floor under it. See
+    :attr:`floor_ok`.
     """
 
     pelvis_gap: float | None
@@ -348,6 +391,11 @@ class FitCheck:
     penetrating_vertices: int
     max_gap: float = MAX_PELVIS_GAP_CM
     max_penetration: float = MAX_PENETRATION_CM
+    obstacle_vertices: int = 0
+    max_obstacle_vertices: int = MAX_OBSTACLE_VERTICES
+    floor: float | None = None
+    floor_gap: float | None = None
+    lowest_node: str | None = None
 
     @property
     def gap_ok(self) -> bool:
@@ -358,8 +406,28 @@ class FitCheck:
         return self.penetration < self.max_penetration
 
     @property
+    def obstacle_ok(self) -> bool:
+        return self.obstacle_vertices <= self.max_obstacle_vertices
+
+    @property
     def passed(self) -> bool:
-        return self.gap_ok and self.penetration_ok
+        return self.gap_ok and self.penetration_ok and self.obstacle_ok
+
+    @property
+    def floor_ok(self) -> bool:
+        """Nothing goes :attr:`max_penetration` or more through the floor (true when the floor is not checked)."""
+        return self.floor_gap is None or self.floor_gap > -self.max_penetration
+
+    def floor_warning(self) -> str | None:
+        """What to do about feet through the floor, or ``None`` when :attr:`floor_ok`."""
+        if self.floor_ok:
+            return None
+        assert self.floor_gap is not None
+        who = f" ({self.lowest_node!r})" if self.lowest_node else ""
+        return (f"the figure's lowest point{who} is {-self.floor_gap:.1f} cm through the floor at y={self.floor:.1f}: "
+                "the legs below the seat are longer than the seat is high (heels, or a low seat). "
+                "Open the knees or slide the feet forward in the pose, place the feet with "
+                "build_sit_recipe(support_points=...), or sit on a higher seat")
 
     def to_dict(self) -> dict:
         return {
@@ -367,8 +435,14 @@ class FitCheck:
             "pelvis_gap": self.pelvis_gap,
             "penetration": self.penetration,
             "penetrating_vertices": self.penetrating_vertices,
+            "obstacle_vertices": self.obstacle_vertices,
             "max_gap": self.max_gap,
             "max_penetration": self.max_penetration,
+            "max_obstacle_vertices": self.max_obstacle_vertices,
+            "floor": self.floor,
+            "floor_gap": self.floor_gap,
+            "floor_ok": self.floor_ok,
+            "lowest_node": self.lowest_node,
         }
 
 
@@ -496,10 +570,13 @@ def find_seat_surface(
     # a base frame under the cushions is wider than the seat, but neither is
     # anything to sit on.
     cell_top: dict[Cell, float] = {}
+    cell_low: dict[Cell, float] = {}
     for x, y, z in points:
         c = _cell_of(x, z, cell)
         if y > cell_top.get(c, -math.inf):
             cell_top[c] = y
+        if y < cell_low.get(c, math.inf):
+            cell_low[c] = y
     bands: dict[int, set[Cell]] = {}
     for x, y, z in points:
         c = _cell_of(x, z, cell)
@@ -556,6 +633,7 @@ def find_seat_surface(
             heights.pop(c, None)
         if not heights:
             return None
+        obstacles = {c: (cell_low[c], t) for c, t in cell_top.items() if t > slab_high and c not in heights}
         # Thickness: in each interior cell, the highest vertex clearly below the top is the underside.
         under: dict[Cell, float] = {}
         for x, y, z in points:
@@ -585,6 +663,7 @@ def find_seat_surface(
             back_direction=None if back is None else _to_frame(*back, -yaw),
             thickness=thickness,
             yaw=yaw,
+            obstacles=obstacles,
         )
 
     # The seat is the widest flat band with something rising beside it (a
@@ -653,22 +732,53 @@ def _back_direction(
     return (dx / length, dz / length)
 
 
+def _is_buttock(
+    x: float, z: float, px: float, pz: float, r2: float, forward: tuple[float, float] | None,
+) -> bool:
+    """Whether floor point ``(x, z)`` is under the buttocks of a pelvis at ``(px, pz)``.
+
+    Within the radius (*r2* is its square) and, with a *forward* facing, no
+    more than :data:`BUTTOCK_FORWARD_CM` in front of the pelvis.
+    """
+    dx, dz = x - px, z - pz
+    if dx * dx + dz * dz > r2:
+        return False
+    return forward is None or dx * forward[0] + dz * forward[1] <= BUTTOCK_FORWARD_CM
+
+
+def body_yaw(left_hip: Sequence[float], right_hip: Sequence[float]) -> float | None:
+    """Y rotation, in degrees, that the posed body faces, from its hip joints (the thighs' origins).
+
+    A pose can turn the hips well away from the figure's root node (a
+    perched or side-saddle pose turns them 50 degrees), and the seat is sat
+    on with the hips: the body faces square to the line from the right hip
+    joint to the left. ``None`` when the joints are on top of each other.
+    """
+    lx, lz = float(left_hip[0]) - float(right_hip[0]), float(left_hip[2]) - float(right_hip[2])
+    if math.hypot(lx, lz) < 1e-6:
+        return None
+    return math.degrees(math.atan2(-lz, lx))  # a figure facing +Z has its left at +X
+
+
 def pelvis_clearance(
     figure_vertices: Iterable[Sequence[float]],
     pelvis: Sequence[float],
     *,
     radius: float = PELVIS_RADIUS_CM,
+    forward: tuple[float, float] | None = None,
 ) -> float | None:
     """Height of the pelvis bone above the lowest skin within *radius* of it in the floor plane.
 
     In a sitting pose that skin is the buttocks, so the pelvis goes this far
-    above the seat surface. ``None`` when no vertex lies below the pelvis there.
+    above the seat surface. With *forward*, the direction the body faces,
+    skin in front of the pelvis (the thighs) does not count (see
+    :data:`BUTTOCK_FORWARD_CM`). ``None`` when no vertex lies below the pelvis there.
     """
     px, py, pz = (float(v) for v in pelvis[:3])
     r2 = radius * radius
     lowest = min(
         (float(p[1]) for p in figure_vertices
-         if (float(p[0]) - px) ** 2 + (float(p[2]) - pz) ** 2 <= r2 and float(p[1]) <= py),
+         if float(p[1]) <= py and _is_buttock(float(p[0]), float(p[2]), px, pz, r2, forward)),
         default=None,
     )
     return None if lowest is None else py - lowest
@@ -723,6 +833,9 @@ def fit_check(
     max_penetration: float = MAX_PENETRATION_CM,
     pelvis_radius: float = PELVIS_RADIUS_CM,
     depth: float | None = None,
+    floor: float | None = None,
+    max_obstacle_vertices: int = MAX_OBSTACLE_VERTICES,
+    forward: tuple[float, float] | None = None,
 ) -> FitCheck:
     """Check a seated figure against the surface it sits on.
 
@@ -737,6 +850,14 @@ def fit_check(
         depth: Vertices deeper than this below the surface are under the seat
             and are not counted. Defaults to the surface's
             :attr:`~SeatSurface.penetration_depth` (its measured thickness).
+        floor: Floor height to check the feet against (see
+            :attr:`FitCheck.floor_gap`). ``None`` skips the check.
+        max_obstacle_vertices: Most vertices allowed inside the rest of the
+            prop (arm rests, the backrest): those more than *max_penetration*
+            inside its vertical span (see :meth:`SeatSurface.obstacle_span`).
+        forward: The direction ``(x, z)`` the body faces: the gap is then
+            measured under the buttocks only, not the thighs in front of the
+            pelvis (see :func:`pelvis_clearance`).
     """
     if depth is None:
         depth = surface.penetration_depth
@@ -745,13 +866,20 @@ def fit_check(
     gap: float | None = None
     deepest = 0.0
     sinking = 0
+    lowest: float | None = None
+    inside = 0
     for p in figure_vertices:
         x, y, z = float(p[0]), float(p[1]), float(p[2])
+        if lowest is None or y < lowest:
+            lowest = y
         surface_y = surface.height_at(x, z)
         if surface_y is None:
+            span = surface.obstacle_span(x, z) if surface.obstacles else None
+            if span is not None and span[0] + max_penetration < y < span[1] - max_penetration:
+                inside += 1
             continue
         below = surface_y - y
-        if (x - px) ** 2 + (z - pz) ** 2 <= r2:
+        if _is_buttock(x, z, px, pz, r2, forward):
             above = y - surface_y
             if gap is None or above < gap:
                 gap = above
@@ -765,6 +893,10 @@ def fit_check(
         penetrating_vertices=sinking,
         max_gap=max_gap,
         max_penetration=max_penetration,
+        obstacle_vertices=inside,
+        max_obstacle_vertices=max_obstacle_vertices,
+        floor=floor,
+        floor_gap=None if floor is None or lowest is None else lowest - floor,
     )
 
 
@@ -805,19 +937,21 @@ def rest_height(
     surface: SeatSurface,
     *,
     radius: float = PELVIS_RADIUS_CM,
+    forward: tuple[float, float] | None = None,
 ) -> float | None:
     """Pelvis height at which the buttocks just touch the surface's height map.
 
     Unlike ``surface.height + clearance`` this follows a domed or sloped
     cushion under each vertex. ``None`` when no vertex within *radius* of the
-    pelvis lies over the surface.
+    pelvis lies over the surface. *forward* leaves out the thighs, as in
+    :func:`pelvis_clearance`.
     """
     px, py, pz = (float(v) for v in pelvis[:3])
     r2 = radius * radius
     lift = None
     for p in figure_vertices:
         x, y, z = float(p[0]), float(p[1]), float(p[2])
-        if (x - px) ** 2 + (z - pz) ** 2 > r2:
+        if not _is_buttock(x, z, px, pz, r2, forward):
             continue
         h = surface.height_at(x, z)
         if h is not None and (lift is None or h - y > lift):
@@ -874,8 +1008,10 @@ class SitPlan:
     """One way to sit on a surface, worked out from the figure's current vertices.
 
     Attributes:
-        yaw_degrees: The figure's Y rotation.
-        forward: The direction the figure faces, ``(x, z)``.
+        yaw_degrees: The direction the body faces, as a Y rotation (see
+            :func:`body_yaw`; :attr:`SitResult.root_yaw` is the rotation set
+            on the figure to get there).
+        forward: The direction the body faces, ``(x, z)``.
         against_back: Whether the figure faces away from the backrest. It
             sits back against it, or forward of it when its knees would not
             reach the front edge (a deep sofa).
@@ -935,7 +1071,10 @@ def plan_sit(
         surface: The seat.
         figure_vertices: The figure's world-space vertices, in its sitting pose.
         pelvis: Its pelvis bone origin.
-        figure_yaw: The figure's current Y rotation, in degrees.
+        figure_yaw: The direction the body in *figure_vertices* faces, as a Y
+            rotation in degrees: its hips' facing (:func:`body_yaw`), which a
+            pose can turn away from the root node's rotation. The plans'
+            :attr:`SitPlan.yaw_degrees` are facings of the body too.
         prop_yaw: The prop's world yaw, in degrees.
         turn: Try other facings than the current one.
         seat: Seat index from the seated figure's left (0) to its right;
@@ -960,7 +1099,8 @@ def plan_sit(
     """
     if seat is not None and near is not None:
         raise ValueError("pass seat or near, not both")
-    clearance = pelvis_clearance(figure_vertices, pelvis)
+    fy = math.radians(figure_yaw)
+    clearance = pelvis_clearance(figure_vertices, pelvis, forward=(math.sin(fy), math.cos(fy)))
     if clearance is None:
         return []
     if clearance > MAX_SEATED_CLEARANCE_CM:
@@ -1019,11 +1159,12 @@ def plan_sit(
             direction = forward
         x, z = cx + direction[0] * t, cz + direction[1] * t
         placed = _turn_and_move(turned, pelvis, 0.0, (x, float(pelvis[1]), z))
-        y = rest_height(placed, (x, float(pelvis[1]), z), surface)
+        y = rest_height(placed, (x, float(pelvis[1]), z), surface, forward=forward)
         if y is None:
             continue
         lifted = [(px, py + y - float(pelvis[1]), pz) for px, py, pz in placed]
-        fit = fit_check(lifted, (x, y, z), surface, max_gap=max_gap, max_penetration=max_penetration)
+        fit = fit_check(lifted, (x, y, z), surface, max_gap=max_gap, max_penetration=max_penetration,
+                        forward=forward)
         plans.append(SitPlan(yaw_degrees=yaw, forward=forward, against_back=against_back,
                              seat_point=(x, y, z), fit=fit, seat_index=spot.index, seat_count=len(spots)))
     if seat is not None and all(not -n <= seat < n for n in seat_counts):
@@ -1033,7 +1174,9 @@ def plan_sit(
     if near is not None:
         passing.sort(key=lambda p: (not p.against_back,
                                     math.hypot(p.seat_point[0] - near[0], p.seat_point[2] - near[1])))
-    failing = sorted((p for p in plans if not p.fit.passed), key=lambda p: (p.fit.penetration, abs(p.fit.pelvis_gap or 99.0)))
+    # Legs through an arm rest are worse than a thigh a few cm into a cushion.
+    failing = sorted((p for p in plans if not p.fit.passed),
+                     key=lambda p: (not p.fit.obstacle_ok, p.fit.penetration, abs(p.fit.pelvis_gap or 99.0)))
     return passing + failing
 
 
@@ -1078,10 +1221,16 @@ class SitResult:
     fit: FitCheck
     plans: list[SitPlan] = field(default_factory=list)
     interaction: Any = None
+    root_yaw: float | None = None
 
     @property
     def passed(self) -> bool:
         return self.fit.passed
+
+    @property
+    def warnings(self) -> list[str]:
+        """Problems :attr:`passed` does not cover: feet through the floor."""
+        return [w for w in (self.fit.floor_warning(),) if w]
 
     @property
     def seat_point(self) -> Point:
@@ -1098,11 +1247,13 @@ class SitResult:
             "surface": self.surface.to_dict(),
             "seat_point": list(self.plan.seat_point),
             "yaw_degrees": self.plan.yaw_degrees,
+            "root_yaw": self.root_yaw,
             "against_back": self.plan.against_back,
             "seat": {"index": self.plan.seat_index, "count": self.plan.seat_count},
             "fit_check": self.fit.to_dict(),
             "plans": [plan.to_dict() for plan in self.plans],
             "interaction": self.interaction.to_dict() if self.interaction is not None else None,
+            "warnings": self.warnings,
         }
 
 
@@ -1171,30 +1322,85 @@ def prop_vertices(scene: Any, prop: str, *, chunk: int = PROP_CHUNK) -> list[Poi
     return points
 
 
+_WORN_LOWEST_JS = """(function(){
+    var fig = %(find)s;
+    if (!fig) return null;
+    var best = null;
+    function scan(n, label) {
+        var o = n.getObject();
+        if (o && o.getCurrentShape()) {
+            o.forceCacheUpdate(n, false);
+            var g = o.getCachedGeom();
+            if (g) {
+                for (var i = 0, c = g.getNumVertices(); i < c; i++) {
+                    var y = g.getVertex(i).y;
+                    if (best === null || y < best.y) best = {y: y, node: label};
+                }
+            }
+        }
+        for (var k = 0; k < n.getNumNodeChildren(); k++) {
+            var ch = n.getNodeChild(k);
+            if (!ch.inherits("DzBone")) scan(ch, label);
+        }
+    }
+    for (var i = 0; i < Scene.getNumNodes(); i++) {
+        var n = Scene.getNode(i);
+        if (!n || n === fig || n.inherits("DzBone") || typeof n.getFollowTarget !== "function") continue;
+        var t = n.getFollowTarget();
+        if (t && t.elementID === fig.elementID) scan(n, n.getLabel());
+    }
+    return best;
+})()"""
+
+
+def worn_lowest_point(scene: Any, figure: str) -> tuple[float, str] | None:
+    """Lowest world height of what *figure* wears (clothing, shoes, hair that follow it), and the item's label.
+
+    :func:`figure_vertices` holds the skin only, and heeled shoes reach
+    several cm below it. ``None`` when the figure wears nothing with geometry.
+    """
+    from ._script_builder import ScriptBuilder
+
+    node = scene.resolve_node(figure)
+    result = scene._client.execute(_WORN_LOWEST_JS % {"find": ScriptBuilder.find_node_expr(node._identifier)}).value
+    if not result:
+        return None
+    return float(result["y"]), str(result["node"])
+
+
 def figure_vertices(scene: Any, figure: str, pelvis_bone: str = "pelvis") -> tuple[list[Point], Point]:
     """World-space figure vertices at the current frame, and the pelvis bone origin."""
+    verts, bones = _figure_geometry(scene, figure, [pelvis_bone])
+    return verts, bones[pelvis_bone]
+
+
+def _figure_geometry(scene: Any, figure: str, bones: Sequence[str]) -> tuple[list[Point], dict[str, Point]]:
+    """World-space figure vertices at the current frame, and the origins of *bones*."""
     frame = scene.frame
     frame = frame() if callable(frame) else frame
-    result = scene._client.export_geometry_frames([int(frame)], node=figure, bones=[pelvis_bone])
-    return list(result.vertices[0]), tuple(result.bone(pelvis_bone)[0])  # type: ignore[return-value]
+    result = scene._client.export_geometry_frames([int(frame)], node=figure, bones=list(bones))
+    return list(result.vertices[0]), {b: tuple(result.bone(b)[0]) for b in bones}  # type: ignore[misc]
 
 
-def _recipe_pelvis_bone(scene: Any, figure: str) -> str:
-    """The bone the sit recipe's ``pelvis`` anchor puts on the seat point.
+def _seat_bones(scene: Any, figure: str) -> tuple[str, tuple[str, str] | None]:
+    """The bone the sit recipe's ``pelvis`` anchor puts on the seat point, and the hip joints.
 
-    It is the rig profile's ``pelvis`` anchor, which on Genesis figures is the
-    ``hip`` bone, about 2 cm below the ``pelvis`` bone: measuring the wrong one
-    floats the figure that much above the seat.
+    The pelvis bone is the rig profile's ``pelvis`` anchor, which on Genesis
+    figures is the ``hip`` bone, about 2 cm below the ``pelvis`` bone:
+    measuring the wrong one floats the figure that much above the seat. The
+    hip joints are its ``l_hip``/``r_hip`` anchors (the thighs' origins),
+    for :func:`body_yaw`; ``None`` when the profile has none.
     """
     from ._interaction_profile import _lookup_rig_profile, build_rig_profiles_from_snapshot
 
     snapshot = getattr(scene, "scene_snapshot", None)
     if snapshot is None:
-        return "pelvis"
+        return "pelvis", None
     profile = _lookup_rig_profile(build_rig_profiles_from_snapshot(snapshot()), figure)
     if profile is None:
         raise ValueError(f"figure {figure!r} not found")
-    return profile.anchor_or_bone("pelvis") or "pelvis"
+    left, right = profile.anchor_or_bone("l_hip"), profile.anchor_or_bone("r_hip")
+    return profile.anchor_or_bone("pelvis") or "pelvis", (left, right) if left and right else None
 
 
 def sit_on(
@@ -1208,6 +1414,7 @@ def sit_on(
     near: tuple[float, float] | None = None,
     max_gap: float = MAX_PELVIS_GAP_CM,
     max_penetration: float = MAX_PENETRATION_CM,
+    floor: float | None = None,
 ) -> SitResult:
     """Seat *figure* on *prop* and check the fit.
 
@@ -1221,7 +1428,11 @@ def sit_on(
        predicted fit passes (a chair pose on a bed faces off its side, not
        down its length).
     3. Turn the figure and stage it with :func:`~dazpy.build_sit_recipe`.
-    4. Measure the result with :func:`fit_check`.
+    4. Measure the result with :func:`fit_check`, and check that the
+       figure and what it wears stay above the floor: this moves the
+       pelvis, not the legs, so heels under legs longer than the seat is high
+       go through it. That is reported in ``fit.floor_gap`` and
+       :attr:`SitResult.warnings`, not fixed and not counted in ``passed``.
 
     Calls retry a busy Studio for up to :data:`SIT_BUSY_WAIT_S` seconds
     (:meth:`~dazpy.DazClient.waiting_out_busy`).
@@ -1238,6 +1449,8 @@ def sit_on(
         near: Floor point ``(x, z)`` in world cm to sit nearest.
         max_gap: fit_check gap limit, in cm.
         max_penetration: fit_check penetration limit, in cm.
+        floor: Floor height for the feet check. Default: the prop's bottom
+            (:attr:`SeatSurface.prop_bottom`), where it stands.
 
     Raises:
         ValueError: The prop has no surface wide enough to sit on, the figure
@@ -1247,7 +1460,7 @@ def sit_on(
     patient = getattr(scene._client, "waiting_out_busy", None)
     with patient(SIT_BUSY_WAIT_S) if patient is not None else contextlib.nullcontext():
         return _sit_on(scene, figure, prop, footprint=footprint, turn=turn, seat=seat, near=near,
-                       max_gap=max_gap, max_penetration=max_penetration)
+                       max_gap=max_gap, max_penetration=max_penetration, floor=floor)
 
 
 def _sit_on(
@@ -1261,6 +1474,7 @@ def _sit_on(
     near: tuple[float, float] | None,
     max_gap: float,
     max_penetration: float,
+    floor: float | None = None,
 ) -> SitResult:
     from ._interaction_recipes import build_sit_recipe
 
@@ -1268,11 +1482,17 @@ def _sit_on(
     surface = find_seat_surface(prop_vertices(scene, prop), footprint=footprint, yaw=prop_yaw)
     if surface is None:
         raise ValueError(f"no seat surface found on {prop!r}: no flat band wide enough to sit on")
-    pelvis_bone = _recipe_pelvis_bone(scene, figure)
+    pelvis_bone, hips = _seat_bones(scene, figure)
     skeleton = scene.find_skeleton_by_label(figure)
-    rx, figure_yaw, rz = skeleton.local_euler or (0.0, 0.0, 0.0)
-    verts, pelvis = figure_vertices(scene, figure, pelvis_bone)
-    plans = plan_sit(surface, verts, pelvis, figure_yaw=figure_yaw, prop_yaw=prop_yaw, turn=turn,
+    rx, root_yaw, rz = skeleton.local_euler or (0.0, 0.0, 0.0)
+    verts, bones = _figure_geometry(scene, figure, [pelvis_bone, *(hips or ())])
+    pelvis = bones[pelvis_bone]
+    # Plan with the body's facing, not the root's: a pose can turn the hips
+    # away from the root, and the root is then turned by the difference.
+    facing = body_yaw(bones[hips[0]], bones[hips[1]]) if hips else None
+    if facing is None:
+        facing = root_yaw
+    plans = plan_sit(surface, verts, pelvis, figure_yaw=facing, prop_yaw=prop_yaw, turn=turn,
                      seat=seat, near=near, max_gap=max_gap, max_penetration=max_penetration)
     if not plans:
         raise ValueError(f"cannot seat {figure!r} on {prop!r}: no skin under the {pelvis_bone!r} bone, "
@@ -1280,13 +1500,22 @@ def _sit_on(
     plan = plans[0]
     if surface.back_direction is not None:
         surface = replace(surface, back_direction=snap_direction(surface.back_direction, prop_yaw))
-    if _angle_between(plan.yaw_degrees, figure_yaw) > 1e-6:
-        skeleton.set_rotation(rx, plan.yaw_degrees, rz)
+    new_root = root_yaw + (plan.yaw_degrees - facing)
+    if _angle_between(new_root, root_yaw) > 1e-6:
+        skeleton.set_rotation(rx, new_root, rz)
     interaction = scene.apply_interaction_recipe(build_sit_recipe(figure, seat_point=plan.seat_point))
     verts, pelvis = figure_vertices(scene, figure, pelvis_bone)
-    fit = fit_check(verts, pelvis, surface, max_gap=max_gap, max_penetration=max_penetration)
+    if floor is None:
+        floor = surface.prop_bottom
+    fit = fit_check(verts, pelvis, surface, max_gap=max_gap, max_penetration=max_penetration, floor=floor,
+                    forward=plan.forward)
+    if fit.floor_gap is not None:
+        fit = replace(fit, lowest_node=figure)
+        worn = worn_lowest_point(scene, figure)
+        if worn is not None and worn[0] - floor < fit.floor_gap:
+            fit = replace(fit, floor_gap=worn[0] - floor, lowest_node=worn[1])
     return SitResult(figure=figure, prop=prop, surface=surface, plan=plan, fit=fit, plans=plans,
-                     interaction=interaction)
+                     interaction=interaction, root_yaw=new_root)
 
 
 __all__ = [
@@ -1296,6 +1525,7 @@ __all__ = [
     "SitPlan",
     "SitResult",
     "figure_vertices",
+    "body_yaw",
     "find_seat_surface",
     "fit_check",
     "pelvis_clearance",
@@ -1306,4 +1536,5 @@ __all__ = [
     "sit_on",
     "overhang_reach",
     "snap_direction",
+    "worn_lowest_point",
 ]

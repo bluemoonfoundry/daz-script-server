@@ -10,8 +10,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from dazpy import build_sit_recipe
 from dazpy._interaction_profile import BalanceTarget, FootTarget
-from dazpy.seat import (fit_check, find_seat_surface, pelvis_clearance, plan_sit, rear_reach,
-                        overhang_reach, rest_height, sit_on, snap_direction)
+from dazpy.seat import (body_yaw, fit_check, find_seat_surface, pelvis_clearance, plan_sit, rear_reach,
+                        overhang_reach, rest_height, sit_on, snap_direction, _turn_and_move)
 
 
 # ── synthetic props: vertices only, like /geometry/frames gives them ─────────
@@ -123,7 +123,8 @@ class FindSeatSurfaceTests(unittest.TestCase):
     def test_to_dict(self):
         d = find_seat_surface(chair()).to_dict()
         self.assertEqual(set(d), {"height", "center", "area", "band", "prop_bottom", "prop_top",
-                                  "back_direction", "cells", "cell", "thickness", "yaw"})
+                                  "back_direction", "cells", "cell", "thickness", "yaw",
+                                  "obstacle_cells"})
 
 
 # ── figure side ───────────────────────────────────────────────────────────────
@@ -184,6 +185,28 @@ class FitCheckTests(unittest.TestCase):
         self.assertIsNone(fit.pelvis_gap)
         self.assertFalse(fit.passed)
 
+    def test_floor_is_not_checked_by_default(self):
+        fit = fit_check(buttocks((0.0, 0.0), 45.5), (0.0, 55.0, 0.0), self.surface)
+        self.assertIsNone(fit.floor_gap)
+        self.assertTrue(fit.floor_ok)
+        self.assertIsNone(fit.floor_warning())
+
+    def test_feet_through_the_floor_are_reported_not_failed(self):
+        verts = buttocks((0.0, 0.0), 45.5) + [(10.0, -3.6, 45.0)]  # a heel under the floor
+        fit = fit_check(verts, (0.0, 55.0, 0.0), self.surface, floor=0.0)
+        self.assertAlmostEqual(fit.floor_gap, -3.6)
+        self.assertFalse(fit.floor_ok)
+        self.assertTrue(fit.passed)  # the seat fits; the floor is a warning
+        self.assertIn("3.6 cm through the floor", fit.floor_warning())
+        self.assertEqual(fit.to_dict()["floor_gap"], fit.floor_gap)
+        self.assertFalse(fit.to_dict()["floor_ok"])
+
+    def test_dangling_feet_are_fine(self):
+        verts = buttocks((0.0, 0.0), 45.5) + [(10.0, 6.0, 45.0)]
+        fit = fit_check(verts, (0.0, 55.0, 0.0), self.surface, floor=0.0)
+        self.assertAlmostEqual(fit.floor_gap, 6.0)
+        self.assertTrue(fit.floor_ok)
+
     def test_pelvis_clearance(self):
         verts = buttocks((3.0, 4.0), 40.0) + [(3.0, 20.0, 60.0)]  # a foot far forward
         self.assertAlmostEqual(pelvis_clearance(verts, (3.0, 52.0, 4.0)), 12.0)
@@ -216,12 +239,13 @@ class SitRecipeTests(unittest.TestCase):
 
 
 class _FakeFrames:
-    def __init__(self, verts, pelvis):
+    def __init__(self, verts, pelvis, bones=None):
         self.vertices = [verts]
         self._pelvis = pelvis
+        self._bones = bones or {}
 
     def bone(self, name):
-        return [self._pelvis]
+        return [self._bones.get(name, self._pelvis)]
 
 
 class _FakeClient:
@@ -240,7 +264,8 @@ class _FakeClient:
         dx, dy, dz = self.scene.offset
         verts = [(x + dx, y + dy, z + dz) for x, y, z in self.scene.figure]
         px, py, pz = self.scene.pelvis
-        return _FakeFrames(verts, (px + dx, py + dy, pz + dz))
+        bones = {b: (x + dx, y + dy, z + dz) for b, (x, y, z) in self.scene.bones.items()}
+        return _FakeFrames(verts, (px + dx, py + dy, pz + dz), bones)
 
 
 def _y_quat(degrees):
@@ -266,6 +291,7 @@ class _FakeScene:
     def __init__(self, prop_yaw=0.0, prop_world_yaw=None):
         self.figure = buttocks((0.0, 0.0), 0.0)  # sitting pose, at the origin
         self.pelvis = (0.0, 11.0, 0.0)
+        self.bones = {}
         self.offset = (0.0, 0.0, 0.0)
         self._client = _FakeClient(self)
         self.recipes = []
@@ -286,14 +312,40 @@ class _FakeScene:
 
 
 class SitOnTests(unittest.TestCase):
-    def sit(self, verts, scene=None, **kwargs):
+    def sit(self, verts, scene=None, worn=None, **kwargs):
         import dazpy.seat as seat_mod
-        original = seat_mod.prop_vertices
+        original = seat_mod.prop_vertices, seat_mod.worn_lowest_point
         seat_mod.prop_vertices = lambda _scene, _prop: verts
+        seat_mod.worn_lowest_point = lambda _scene, _figure: worn
         try:
             return sit_on(scene or _FakeScene(), "G9", "Chair", **kwargs)
         finally:
-            seat_mod.prop_vertices = original
+            seat_mod.prop_vertices, seat_mod.worn_lowest_point = original
+
+    def test_floor_is_the_props_bottom(self):
+        result = self.sit(chair(seat=45))
+        self.assertEqual(result.fit.floor, result.surface.prop_bottom)
+        self.assertEqual(result.fit.lowest_node, "G9")
+        self.assertTrue(result.fit.floor_ok)
+        self.assertEqual(result.to_dict()["warnings"], [])
+
+    def test_heels_through_the_floor_are_a_warning(self):
+        result = self.sit(chair(seat=45), worn=(-3.6, "Aria Sandals"))
+        self.assertAlmostEqual(result.fit.floor_gap, -3.6)
+        self.assertEqual(result.fit.lowest_node, "Aria Sandals")
+        self.assertTrue(result.passed)
+        [warning] = result.warnings
+        self.assertIn("'Aria Sandals'", warning)
+        self.assertEqual(result.to_dict()["warnings"], [warning])
+
+    def test_worn_items_above_the_skin_do_not_count(self):
+        result = self.sit(chair(seat=45), worn=(500.0, "Hat"))
+        self.assertEqual(result.fit.lowest_node, "G9")
+
+    def test_floor_override(self):
+        result = self.sit(chair(seat=45), worn=(-3.6, "Aria Sandals"), floor=-10.0)
+        self.assertAlmostEqual(result.fit.floor_gap, 6.4)
+        self.assertEqual(result.warnings, [])
 
     def test_sits_on_the_cushion_back_against_the_backrest(self):
         scene = _FakeScene()
@@ -470,6 +522,138 @@ def deep_back_sofa(arm_inner=100.0, shift=0.0):
     verts += grid(2, 46, -96, 96, 88, step=4)  # back cushion top
     verts += [(0.0, y, z) for y in range(15, 89, 2) for z in range(-96, 97, 4)]  # its front face
     return [(x, y, z + shift) for x, y, z in verts]
+
+
+def boxy_sofa():
+    """sofa() with arms solid down to the floor, as on a real sofa: vertices at their top and bottom only."""
+    return sofa() + grid(-110, -90, -30, 30, 0, step=4) + grid(90, 110, -30, 30, 0, step=4)
+
+
+def long_legged_pose(pelvis=(0.0, 65.0, 0.0), splay_dip=0.0):
+    """chair_pose with thighs reaching 64 cm forward (knees well past a 30 cm deep seat's arm rest
+    when sitting sideways); *splay_dip* cm sinks a thigh splayed 20 cm to the side into the seat."""
+    verts, pelvis = chair_pose(pelvis)
+    px, py, pz = pelvis
+    seat = py - 20.0
+    verts += [(px + dx, seat + dy, pz + dz) for dx in (-6.0, -3.0, 0.0, 3.0, 6.0)
+              for dz in range(44, 65, 2) for dy in (2.0, 6.0)]
+    if splay_dip:
+        verts += [(px - 20.0, seat - splay_dip, pz + dz) for dz in (0.0, 2.0)]
+    return verts, pelvis
+
+
+def turned_hips_pose(degrees, pelvis=(0.0, 65.0, -10.0)):
+    """chair_pose with the hips turned *degrees* about Y away from the root (a perched pose's
+    hips are turned 50 degrees), and the hip joints (the thighs' origins) turned with them."""
+    verts, pelvis = chair_pose(pelvis)
+    px, py, pz = pelvis
+    joints = [(px + 10.0, py - 8.0, pz), (px - 10.0, py - 8.0, pz)]  # left, right: facing +Z, left is +X
+    verts = _turn_and_move(verts, pelvis, degrees, pelvis)
+    left, right = _turn_and_move(joints, pelvis, degrees, pelvis)
+    return verts, pelvis, left, right
+
+
+class BodyFrameTests(unittest.TestCase):
+    """The seat is sat on with the hips, which a pose can turn away from the root node."""
+
+    def test_body_yaw_from_the_hip_joints(self):
+        self.assertAlmostEqual(body_yaw((10.0, 0.0, 0.0), (-10.0, 0.0, 0.0)), 0.0)
+        self.assertAlmostEqual(body_yaw((0.0, 0.0, -10.0), (0.0, 0.0, 10.0)), 90.0)  # facing +X
+        _, _, left, right = turned_hips_pose(-52.0)
+        self.assertAlmostEqual(body_yaw(left, right), -52.0)
+        self.assertIsNone(body_yaw((1.0, 0.0, 1.0), (1.0, 5.0, 1.0)))
+
+    def test_thighs_in_front_are_not_buttocks(self):
+        # A perched pose: the thighs slope down, so skin 8 cm in front of the
+        # pelvis is lower than the buttocks under it.
+        verts = buttocks((0.0, 0.0), 40.0) + [(dx, 35.0, 8.0) for dx in (-4.0, 0.0, 4.0)]
+        self.assertAlmostEqual(pelvis_clearance(verts, (0.0, 52.0, 0.0)), 17.0)
+        self.assertAlmostEqual(pelvis_clearance(verts, (0.0, 52.0, 0.0), forward=(0.0, 1.0)), 12.0)
+        surface = find_seat_surface(chair(seat=40.0))
+        self.assertAlmostEqual(rest_height(verts, (0.0, 52.0, 0.0), surface, forward=(0.0, 1.0)), 52.0)
+        fit = fit_check(verts, (0.0, 52.0, 0.0), surface, forward=(0.0, 1.0))
+        self.assertAlmostEqual(fit.pelvis_gap, 0.0)
+
+    def test_turned_hips_are_planned_square_to_the_seat(self):
+        surface = find_seat_surface(boxy_sofa())
+        verts, pelvis, left, right = turned_hips_pose(-52.0)
+        plan = plan_sit(surface, verts, pelvis, figure_yaw=body_yaw(left, right))[0]
+        self.assertAlmostEqual(plan.yaw_degrees, 0.0, delta=1e-6)
+        self.assertTrue(plan.against_back)
+        self.assertTrue(plan.fit.passed, plan.fit)
+
+    def test_sit_on_turns_the_root_by_what_squares_the_hips(self):
+        import dazpy.seat as seat_mod
+        scene = _FakeScene()
+        verts, pelvis, left, right = turned_hips_pose(-52.0)
+        scene.figure, scene.pelvis = verts, pelvis
+        scene.bones = {"l_thigh": left, "r_thigh": right}
+        original = seat_mod.prop_vertices, seat_mod.worn_lowest_point, seat_mod._seat_bones
+        seat_mod.prop_vertices = lambda _scene, _prop: boxy_sofa()
+        seat_mod.worn_lowest_point = lambda _scene, _figure: None
+        seat_mod._seat_bones = lambda _scene, _figure: ("pelvis", ("l_thigh", "r_thigh"))
+        try:
+            result = sit_on(scene, "G9", "Sofa")
+        finally:
+            seat_mod.prop_vertices, seat_mod.worn_lowest_point, seat_mod._seat_bones = original
+        self.assertAlmostEqual(result.yaw_degrees, 0.0, delta=1e-6)  # the hips face out of the sofa
+        self.assertAlmostEqual(result.root_yaw, 52.0, delta=1e-6)  # the root turns the other way
+        self.assertAlmostEqual(scene.skeleton.local_euler[1], 52.0, delta=1e-6)
+        self.assertEqual(result.to_dict()["root_yaw"], result.root_yaw)
+
+
+class ObstacleTests(unittest.TestCase):
+    """dhu.36: the rest of the prop (arm rests, the backrest) counts in the fit."""
+
+    def setUp(self):
+        self.surface = find_seat_surface(boxy_sofa())
+
+    def test_arm_rests_are_obstacles_solid_to_the_floor(self):
+        self.assertEqual(self.surface.obstacle_span(104.0, 0.0), (0.0, 65.0))
+        self.assertIsNone(self.surface.obstacle_span(0.0, 0.0))  # the seat
+        self.assertIsNone(self.surface.obstacle_span(0.0, 80.0))  # nothing there
+        self.assertGreater(self.surface.to_dict()["obstacle_cells"], 0)
+
+    def test_cells_next_to_the_seat_do_not_count(self):
+        # Skin against the inside of an arm or the front of the backrest is not inside it.
+        i_max = max(i for i, _ in self.surface.heights)
+        self.assertIsNone(self.surface.obstacle_span((i_max + 1.5) * self.surface.cell, 0.0))
+
+    def test_legs_through_the_arm_fail(self):
+        verts, pelvis = chair_pose((0.0, 65.0, 0.0))
+        sideways = [(60.0 + z, y, -x) for x, y, z in verts]  # facing +X, pelvis at x=60
+        fit = fit_check(sideways, (60.0, 65.0, 0.0), self.surface)
+        self.assertGreater(fit.obstacle_vertices, fit.max_obstacle_vertices)
+        self.assertFalse(fit.obstacle_ok)
+        self.assertFalse(fit.passed)
+        self.assertEqual(fit.to_dict()["obstacle_vertices"], fit.obstacle_vertices)
+
+    def test_sitting_out_of_the_sofa_clears_the_arms(self):
+        verts, pelvis = chair_pose((0.0, 65.0, -10.0))
+        fit = fit_check(verts, pelvis, self.surface)
+        self.assertEqual(fit.obstacle_vertices, 0)
+        self.assertTrue(fit.passed)
+
+    def test_open_arm_rail_is_only_as_deep_as_the_rail(self):
+        rail = sofa() + grid(90, 110, -30, 30, 61, step=4)  # a 4 cm rail, open below
+        surface = find_seat_surface(rail)
+        self.assertEqual(surface.obstacle_span(104.0, 0.0), (61.0, 65.0))
+
+    def test_sideways_plans_with_legs_through_the_arms_rank_last(self):
+        verts, pelvis = long_legged_pose()
+        plans = plan_sit(self.surface, verts, pelvis)
+        self.assertTrue(plans[0].against_back)
+        self.assertTrue(plans[0].fit.passed)
+        self.assertTrue(all(not p.fit.obstacle_ok for p in plans[1:]))
+
+    def test_a_thigh_in_the_cushion_beats_legs_through_an_arm(self):
+        # Live 2026-12-05: a splayed thigh 3 cm into the cushion failed the right
+        # facing, and the sideways ones, legs through the arms, won.
+        verts, pelvis = long_legged_pose(splay_dip=3.0)
+        plans = plan_sit(self.surface, verts, pelvis)
+        self.assertFalse(any(p.fit.passed for p in plans))
+        self.assertTrue(plans[0].against_back)
+        self.assertTrue(plans[0].fit.obstacle_ok)
 
 
 class SeatSpotTests(unittest.TestCase):
