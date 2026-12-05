@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 from ._client import DazClient
 from ._node import _FIND_NUMERIC_JS, _NODE_INFO_JS, DazNode, NodeIdentifier, NodeInfo
@@ -10,6 +10,7 @@ from ._script_builder import ScriptBuilder
 
 if TYPE_CHECKING:
     from ._camera import DazCamera
+    from ._render_cull import CullResult
     from ._scene_check import CheckReport
     from ._interaction import FigureRigProfile, InteractionRecipe, PreparedInteractionResult
     from ._light import DazLight
@@ -572,6 +573,48 @@ class DazScene:
         from ._scene_check import check_scene
         return check_scene(self._client, camera, engine=engine, resolution=resolution,
                            allow_crop=allow_crop)
+
+    def cull_offscreen(self, camera: str | None = None, *, margin: float = 0.2,
+                       resolution: tuple[int, int] | None = None,
+                       keep: Iterable[str] = ()) -> CullResult:
+        """Hide from the render every node *camera* cannot see (two scripts).
+
+        Hides each mesh or instance whose world bounding box lies entirely
+        outside the camera's frame widened by *margin*, so Iray does not load
+        it. Lights, cameras, emissive meshes, instance targets and instance
+        groups are never hidden, nor is anything partly behind the camera.
+        Undo with :meth:`restore_culled` once the render ends, also when it
+        fails or is cancelled. A hidden node casts no shadow and bounces no
+        light, so pass a large off-frame shadow caster in *keep*.
+
+        Args:
+            camera: Camera label; ``None`` uses the active viewport camera.
+            margin: How far past the frame edge to keep nodes, as a fraction of
+                the frame's half-width and half-height (0-2, default 0.2).
+            resolution: ``(width, height)`` of the render; default: the render
+                settings' aspect ratio.
+            keep: Labels never to hide.
+
+        Returns:
+            A :class:`~dazpy.CullResult`; pass its ``token`` to
+            :meth:`restore_culled`.
+        """
+        from ._render_cull import cull_offscreen
+        return cull_offscreen(self._client, camera, margin=margin, resolution=resolution,
+                              keep=keep)
+
+    def restore_culled(self, token: str | None = None, *,
+                       keep_tokens: Sequence[str] = ()) -> list[str]:
+        """Show again the nodes :meth:`cull_offscreen` hid; returns their labels.
+
+        Args:
+            token: The :class:`~dazpy.CullResult` token; ``None`` restores every
+                cull recorded in this Studio session except *keep_tokens*.
+            keep_tokens: With ``token=None``, culls to leave in place (renders
+                still running).
+        """
+        from ._render_cull import restore_culled
+        return restore_culled(self._client, token, keep_tokens)
 
     def cameras(self) -> list[DazCamera]:
         """Return all camera nodes in the scene."""

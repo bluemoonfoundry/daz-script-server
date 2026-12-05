@@ -170,6 +170,7 @@ from .exceptions import (
     StudioBusyError,
     TimeoutError as TimeoutError,  # re-export; not in __all__
 )
+from ._render_cull import CullResult
 from ._scene_check import CheckFinding, CheckReport
 from ._version import MIN_SERVER_VERSION, VersionCheck
 from ._recipe_model import SceneRecipe
@@ -333,6 +334,7 @@ __all__ = [
     "ContentBrowserFinder",
     "CheckFinding",
     "CheckReport",
+    "CullResult",
     "render",
     "render_variants",
     "SceneEvent",

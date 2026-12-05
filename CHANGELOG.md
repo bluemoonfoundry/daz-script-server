@@ -6,6 +6,23 @@ All notable changes to DazScript Server are documented here.
 
 ### Added
 
+- `DazScene.cull_offscreen(camera, margin=0.2, resolution=None, keep=())`
+  and `DazScene.restore_culled(token=None)`: hide from the render every mesh
+  or instance whose world bounding box lies entirely outside the camera's
+  frame widened by `margin` (a fraction of the half-frame), and show it again
+  after. Lights, cameras, emissive meshes (Iray `Emission Color`, or a legacy
+  `DzDefaultMaterial`'s `Ambient Color`), instance targets with their
+  children, instance groups and anything partly behind the camera are kept.
+  Each cull is recorded inside Studio under a token, so `restore_culled()`
+  with no token puts back every cull, even ones a client lost track of. The
+  planner (`dazpy._render_cull.plan_cull`) is pure Python over
+  `frame_extent`. An instance's own bounding box is a zero box at the world
+  origin, so instances are tested with their target's box moved to the
+  instance. A hidden mesh also drops out of shadows and reflections in the
+  frame. Returns a `CullResult`. Live-tested on Studio 6 (park scene, 173
+  meshes: 41 hidden, 67 M -> 62 M Iray triangles, images equal but for
+  reflections in chrome).
+  (daz-mcp-server-dhu.16)
 - `GET /artifacts/{id}` lists the Iray canvas EXRs a `/render` (or
   `/render/batch` variant) wrote, not only the main image: with canvases on,
   each `<dir>/<base>_canvases/<base>-<name>-<type>.exr` that exists becomes an
