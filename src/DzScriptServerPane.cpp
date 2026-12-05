@@ -974,6 +974,7 @@ HttpResult DzScriptServerPane::handleDialogRuleAdd(const QByteArray& jsonBody)
 
 	appendLog(QString("[DIALOG] rule %1: \"%2\" -> \"%3\"")
 		.arg(result == DialogRules::Replaced ? "replaced" : "added").arg(rule.title).arg(rule.button));
+	refreshDialogRulesList();
 
 	JsonBuilder jb;
 	jb.startObject();
@@ -997,8 +998,10 @@ HttpResult DzScriptServerPane::handleDialogRuleRemove(bool hasTitle, const QByte
 		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::MISSING_FIELD, "title")));
 
 	const bool removed = m_dialogRules.remove(title);
-	if (removed)
+	if (removed) {
 		appendLog(QString("[DIALOG] rule removed: \"%1\"").arg(title));
+		refreshDialogRulesList();
+	}
 
 	JsonBuilder jb;
 	jb.startObject();

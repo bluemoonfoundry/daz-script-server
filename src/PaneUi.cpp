@@ -148,6 +148,37 @@ void DzScriptServerPane::buildUi()
 	rateLimitHint->setStyleSheet("QLabel { color: gray; font-size: 9pt; }");
 	rateLimitLayout->addWidget(rateLimitHint);
 
+	// ─── Dialog Rules (dhu.2) ──────────────────────────────────────────────
+	QGroupBox* dialogRulesGroup = new QGroupBox(tr("Dialog Rules"), this);
+	QVBoxLayout* dialogRulesLayout = new QVBoxLayout(dialogRulesGroup);
+
+	// No objectName: keeps the checkbox off the obvious script lookup path.
+	m_pDialogAutoDismissCheck = new QCheckBox(tr("Auto-dismiss known dialogs using rules"), this);
+	m_pDialogAutoDismissCheck->setChecked(m_dialogRules.enabled());
+	m_pDialogAutoDismissCheck->setToolTip(
+		tr("Clicks a dialog whose title exactly matches a saved rule, whenever the server "
+		   "is running, including dialogs you open yourself. Agents can add rules but cannot "
+		   "turn this on over HTTP. A script run through the server could still change it."));
+	dialogRulesLayout->addWidget(m_pDialogAutoDismissCheck);
+
+	m_pDialogRulesList = new QListWidget(this);
+	m_pDialogRulesList->setMaximumHeight(110);
+	dialogRulesLayout->addWidget(m_pDialogRulesList);
+
+	m_pDialogRuleRemoveBtn = new QPushButton(tr("Remove"), this);
+	QHBoxLayout* dialogRulesBtnLayout = new QHBoxLayout();
+	dialogRulesBtnLayout->addStretch();
+	dialogRulesBtnLayout->addWidget(m_pDialogRuleRemoveBtn);
+	dialogRulesLayout->addLayout(dialogRulesBtnLayout);
+
+	QLabel* dialogRulesHint = new QLabel(
+		tr("Rules are saved for %1 only. Agents add them; you decide whether they fire.")
+			.arg(QString::fromLatin1(DialogRules::scopeName())), this);
+	dialogRulesHint->setWordWrap(true);
+	dialogRulesHint->setStyleSheet("QLabel { color: gray; font-size: 9pt; }");
+	dialogRulesLayout->addWidget(dialogRulesHint);
+	refreshDialogRulesList();
+
 	// ─── Advanced Limits ──────────────────────────────────────────────────
 	QGroupBox* limitsGroup = new QGroupBox(tr("Advanced Limits"), this);
 	QFormLayout* limitsFormLayout = new QFormLayout(limitsGroup);
@@ -234,6 +265,7 @@ void DzScriptServerPane::buildUi()
 	mainLayout->addWidget(whitelistGroup);
 	mainLayout->addWidget(artifactGroup);
 	mainLayout->addWidget(rateLimitGroup);
+	mainLayout->addWidget(dialogRulesGroup);
 	mainLayout->addWidget(limitsGroup);
 	mainLayout->addWidget(m_pStatusLabel);
 	mainLayout->addWidget(m_pActiveRequestsLabel);
@@ -264,6 +296,8 @@ void DzScriptServerPane::buildUi()
 	connect(m_pArtifactRootsCheck, SIGNAL(stateChanged(int)), this, SLOT(onArtifactRootsEnabledChanged(int)));
 	connect(m_pRateLimitCheck, SIGNAL(stateChanged(int)), this, SLOT(onRateLimitEnabledChanged(int)));
 	connect(m_pAutoStartCheck, SIGNAL(stateChanged(int)), this, SLOT(onAutoStartChanged(int)));
+	connect(m_pDialogAutoDismissCheck, SIGNAL(toggled(bool)), this, SLOT(onDialogAutoDismissToggled(bool)));
+	connect(m_pDialogRuleRemoveBtn, SIGNAL(clicked()), this, SLOT(onDialogRuleRemoveClicked()));
 	connect(m_pStaleTimeoutSpin, SIGNAL(valueChanged(int)), this, SLOT(onStaleTimeoutChanged(int)));
 }
 
@@ -490,6 +524,37 @@ void DzScriptServerPane::onRateLimitEnabledChanged(int state)
 			.arg(m_pRateLimitMaxSpin ? m_pRateLimitMaxSpin->value() : ServerConfig::DEFAULT_RATE_LIMIT_MAX)
 			.arg(m_pRateLimitWindowSpin ? m_pRateLimitWindowSpin->value() : ServerConfig::DEFAULT_RATE_LIMIT_WINDOW));
 	}
+}
+
+void DzScriptServerPane::onDialogAutoDismissToggled(bool on)
+{
+	// The only writer of the auto-dismiss switch (tests/test_dialog_rules_static.py).
+	m_dialogRules.setEnabled(on);
+	appendLog(on ? "[DIALOG] auto-dismiss enabled" : "[DIALOG] auto-dismiss disabled");
+}
+
+void DzScriptServerPane::onDialogRuleRemoveClicked()
+{
+	if (!m_pDialogRulesList) return;
+	QListWidgetItem* item = m_pDialogRulesList->currentItem();
+	if (!item) return;
+	const QString title = item->data(Qt::UserRole).toString();
+	if (m_dialogRules.remove(title))
+		appendLog(QString("[DIALOG] rule for \"%1\" removed in pane").arg(title));
+	refreshDialogRulesList();
+}
+
+void DzScriptServerPane::refreshDialogRulesList()
+{
+	if (!m_pDialogRulesList) return;
+	m_pDialogRulesList->clear();
+	const QList<DialogRule> rules = m_dialogRules.rules();
+	for (const DialogRule& r : rules) {
+		QListWidgetItem* item = new QListWidgetItem(
+			QString("%1  %2  %3").arg(r.title).arg(QChar(0x2192)).arg(r.button), m_pDialogRulesList);
+		item->setData(Qt::UserRole, r.title);
+	}
+	if (m_pDialogRuleRemoveBtn) m_pDialogRuleRemoveBtn->setEnabled(!rules.isEmpty());
 }
 
 void DzScriptServerPane::onAutoStartChanged(int state)

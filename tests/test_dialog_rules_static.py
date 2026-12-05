@@ -72,6 +72,12 @@ class TestDialogRulesStatic(unittest.TestCase):
         branch_end = body.index("\n\t\t}\n", branch_start)
         self.assertIn("tryAutoDismiss(modal", body[branch_start:branch_end])
 
+    def test_pane_checkbox_and_tooltip(self):
+        src = _read(os.path.join(SRC, "PaneUi.cpp"))
+        self.assertIn("Auto-dismiss known dialogs using rules", src)
+        self.assertIn("including dialogs you open yourself", src)
+        self.assertIn("m_dialogRules.setEnabled(", src)
+
 
 if __name__ == "__main__":
     unittest.main()

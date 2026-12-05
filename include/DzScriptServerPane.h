@@ -26,6 +26,7 @@
 #include <QtWidgets/qtextedit.h>
 #include <QtWidgets/qcheckbox.h>
 #include <QtWidgets/qgroupbox.h>
+#include <QtWidgets/qlistwidget.h>
 #else
 #include <QtGui/qspinbox.h>
 #include <QtGui/qlineedit.h>
@@ -34,6 +35,7 @@
 #include <QtGui/qtextedit.h>
 #include <QtGui/qcheckbox.h>
 #include <QtGui/qgroupbox.h>
+#include <QtGui/qlistwidget.h>
 #endif
 
 #include "AuthenticationService.h"
@@ -158,6 +160,8 @@ public slots:
 	// POST /dialog/rules and DELETE /dialog/rules?title= (dhu.2). Main thread.
 	HttpResult handleDialogRuleAdd(const QByteArray& jsonBody);
 	HttpResult handleDialogRuleRemove(bool hasTitle, const QByteArray& titleUtf8);
+	// Re-fill the pane's rule list from m_dialogRules (main thread; no-op before buildUi()).
+	void refreshDialogRulesList();
 	// MAIN THREAD. Re-reads QApplication::activeModalWidget() into the modal
 	// snapshot (pollProgressBusy() every tick, and right after a dialog click).
 	void sampleModal(long long nowMs, bool progressActive);
@@ -275,6 +279,8 @@ private slots:
 	void onIpWhitelistEnabledChanged(int state);
 	void onArtifactRootsEnabledChanged(int state);
 	void onRateLimitEnabledChanged(int state);
+	void onDialogAutoDismissToggled(bool on);   // dhu.2
+	void onDialogRuleRemoveClicked();          // dhu.2
 	void onAutoStartChanged(int state);
 	void onStaleTimeoutChanged(int minutes);
 
@@ -506,6 +512,10 @@ private:
 
 	// Rate Limiting UI
 	QCheckBox*   m_pRateLimitCheck;
+	// Dialog Rules group (dhu.2). Built after loadSettings(); null before buildUi().
+	QCheckBox*   m_pDialogAutoDismissCheck = nullptr;
+	QListWidget* m_pDialogRulesList = nullptr;
+	QPushButton* m_pDialogRuleRemoveBtn = nullptr;
 	QSpinBox*    m_pRateLimitMaxSpin;
 	QSpinBox*    m_pRateLimitWindowSpin;
 
