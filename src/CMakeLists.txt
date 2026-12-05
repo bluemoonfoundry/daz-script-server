@@ -38,6 +38,7 @@ add_library(DazScriptServer SHARED
 	ArtifactThumbnail.cpp
 	RequestValidator.cpp
 	SettingsService.cpp
+	DialogRules.cpp
 	SceneEventBroker.cpp
 	# Package Runner (daz-script-server-5sw): open a .dzpkg the same way a
 	# .dsa is opened today, run it as a one-shot subprocess against a

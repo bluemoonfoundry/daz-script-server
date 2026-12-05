@@ -353,6 +353,12 @@ void DzScriptServerPane::loadSettings()
 
 	// Persistent metrics — cumulative across restarts
 	m_metrics.loadFromSettings();
+
+	// Dialog auto-dismiss rules and switch, per major version (dhu.2)
+	QStringList ruleMsgs;
+	m_dialogRules.load(ruleMsgs);
+	for (const QString& msg : ruleMsgs)
+		appendLog(msg);
 }
 
 void DzScriptServerPane::applySettings(const ServerSettings& s)

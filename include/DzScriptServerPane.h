@@ -43,6 +43,7 @@
 #include "ScriptRegistry.h"
 #include "PluginRouteRegistry.h"
 #include "MetricsCollector.h"
+#include "DialogRules.h"
 #include "RequestHandler.h"
 #include "AsyncRequestManager.h"
 #include "IdempotencyCache.h"
@@ -370,6 +371,7 @@ private:
 	IPWhitelistService    m_ipWhitelist;
 	ArtifactRoots         m_artifactRoots;   // GET /artifacts trust boundary
 	MetricsCollector      m_metrics;
+	DialogRules           m_dialogRules;   // dhu.2: auto-dismiss rules + switch
 
 	QAtomicInt       m_nActiveRequests;  // Current concurrent requests (atomic: written from HTTP threads)
 
