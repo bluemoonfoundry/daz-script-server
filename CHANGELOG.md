@@ -36,6 +36,24 @@ All notable changes to DazScript Server are documented here.
   reach. dazpy: `dialog()` / `respond_to_dialog()` on both clients, and a 423
   now raises `ModalBlockedError` (a `ServerResponseError`) carrying the
   dialog's `modal`, `title` and `buttons`. (daz-mcp-server-dhu.1)
+- Dialog auto-dismiss rules: `GET`, `POST` and `DELETE /dialog/rules`. A rule
+  is an exact dialog title plus one button label ("when Joint Limits opens,
+  click No"). Rules fire only while a person ticks the new "Auto-dismiss known
+  dialogs using rules" checkbox in the pane's Dialog Rules group, which starts
+  unticked; no route changes it (known limit: a script run through `/execute`
+  could). When ticked, a newly opened Qt dialog whose title matches exactly
+  and that has exactly one enabled button with the rule's label is clicked,
+  whenever the server is running. Dialogs that can lose work (titles with
+  overwrite, replace, missing, save, delete, discard, quit, exit; buttons
+  such as Don't Save or Replace) are refused with `409 DIALOG_RULE_PROTECTED`
+  and checked again before every click; at most 50 rules
+  (`409 DIALOG_RULE_LIMIT`). Every auto-click is logged, counted in
+  `/metrics` as `dialog_auto_dismissed` and kept in the route's `recent`
+  list. Rules and the switch are saved per major version, so DS4 and DS6
+  keep separate lists, and settings export/import leaves them out. The pane
+  lists the rules with a Remove button. dazpy: `dialog_rules()`,
+  `add_dialog_rule()`, `remove_dialog_rule()` on both clients.
+  (daz-mcp-server-dhu.2)
 - dazpy `crowd` module: offline crowd placement math. `focus_zones()` splits
   the ground into a sharp zone (real figures only) and a blurred band
   (billboards allowed) from the camera's depth of field, using
