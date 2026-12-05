@@ -1,5 +1,6 @@
 """Unit tests for dazpy.seat: seat surfaces from vertex heights, fit_check. No Studio."""
 
+import contextlib
 import math
 import os
 import sys
@@ -122,7 +123,7 @@ class FindSeatSurfaceTests(unittest.TestCase):
     def test_to_dict(self):
         d = find_seat_surface(chair()).to_dict()
         self.assertEqual(set(d), {"height", "center", "area", "band", "prop_bottom", "prop_top",
-                                  "back_direction", "cells", "cell"})
+                                  "back_direction", "cells", "cell", "thickness"})
 
 
 # ── figure side ───────────────────────────────────────────────────────────────
@@ -228,6 +229,12 @@ class _FakeClient:
 
     def __init__(self, scene):
         self.scene = scene
+        self.busy_waits = []
+
+    @contextlib.contextmanager
+    def waiting_out_busy(self, max_wait):
+        self.busy_waits.append(max_wait)
+        yield self
 
     def export_geometry_frames(self, frames, node=None, bones=None):
         dx, dy, dz = self.scene.offset
@@ -313,6 +320,12 @@ class SitOnTests(unittest.TestCase):
         self.assertEqual(scene.skeleton.rotations, [])
         self.assertEqual(len(result.plans), 1)
 
+    def test_waits_out_a_busy_studio(self):
+        # Studio reports busy for a moment after a pose change on a clothed figure.
+        scene = _FakeScene()
+        self.sit(chair(), scene)
+        self.assertEqual(scene._client.busy_waits, [120.0])
+
     def test_no_seat_raises(self):
         with self.assertRaisesRegex(ValueError, "no seat surface"):
             self.sit(post(0, 0, 0, 200))
@@ -367,6 +380,14 @@ class PlanSitTests(unittest.TestCase):
         plans = plan_sit(find_seat_surface(bed()), verts, pelvis, turn=False)
         self.assertEqual([p.yaw_degrees for p in plans], [0.0])
 
+    def test_standing_figure_is_refused(self):
+        # Feet under the pelvis, 95 cm down: it would "sit" standing on the cushion.
+        standing = buttocks((0.0, 0.0), 0.0) + [(dx, 0.0, 0.0) for dx in (-8.0, 8.0)]
+        pelvis = (0.0, 95.0, 0.0)
+        standing = [(x, y + 85.0, z) if y > 0.5 else (x, y, z) for x, y, z in standing]
+        with self.assertRaisesRegex(ValueError, "sitting pose"):
+            plan_sit(find_seat_surface(chair()), standing, pelvis)
+
     def test_nothing_to_sit_with(self):
         self.assertEqual(plan_sit(find_seat_surface(chair()), [(0.0, 50.0, 0.0)], (0.0, 40.0, 0.0)), [])
 
@@ -410,6 +431,159 @@ class PlacementTests(unittest.TestCase):
         self.assertAlmostEqual(math.degrees(math.atan2(sx, sz)), 30.0)
         # too far from any axis: unchanged
         self.assertEqual(snap_direction((0.7071, 0.7071)), (0.7071, 0.7071))
+
+
+def cushion_sofa(n=3, width=60.0, seam=3.0, depth=44.0):
+    """A sofa of *n* cushions, each *width* cm wide, *depth* deep and domed, with a seam dip between them."""
+    verts = []
+    x0 = -n * width / 2
+    d = depth / 2
+    for c in range(n):
+        a = x0 + c * width
+        verts += grid(a + seam / 2, a + width - seam / 2, -d, d, 45, step=2, dome=3.0)
+    verts += grid(x0, -x0, -d, d, 20, step=4)
+    verts += wall_x(x0, -x0, -d - 2, 20, 90, step=4)
+    return verts
+
+
+def deep_back_sofa():
+    """A sofa shaped like a real one: three 46 cm cushions (x -54..0, z -90..90)
+    on a wider 15 cm base, chunky 66 cm arms (102 x 24 cm, wider than most)
+    with a low lip at their front, and a
+    deep back cushion block (x 0..46) whose flat top at 88 cm is about as wide
+    as the seat. Its front face fills every band from the base to the top."""
+    verts = []
+    for a, b in ((-90, -32), (-28, 28), (32, 90)):
+        verts += grid(-54, -2, a, b, 46, step=4, dome=1.0)
+    verts += grid(-56, 46, -124, 124, 15, step=4)  # base, wider than everything
+    for z0, z1 in ((-124, -100), (100, 124)):  # 10 cm clear of the end cushions, as on the live sofa
+        verts += grid(-56, 46, z0, z1, 66, step=4)  # arms
+        verts += grid(-58, -56, z0, z1, 44, step=2)  # the arm's front lip, at seat height
+    verts += grid(2, 46, -96, 96, 88, step=4)  # back cushion top
+    verts += [(0.0, y, z) for y in range(15, 89, 2) for z in range(-96, 97, 4)]  # its front face
+    return verts
+
+
+class SeatSpotTests(unittest.TestCase):
+    def test_real_sofa_shape_finds_the_cushions_not_the_arms_or_back_top(self):
+        surface = find_seat_surface(deep_back_sofa())
+        self.assertAlmostEqual(surface.height, 47.0, delta=1.0)
+        bx, bz = surface.back_direction
+        self.assertAlmostEqual(bx, 1.0, delta=0.1)
+        seats = surface.seats((-1.0, 0.0))  # facing away from the back
+        self.assertEqual(len(seats), 3)
+        for seat, z in zip(seats, (61.0, 0.0, -61.0)):  # the arm lips do not widen the end seats
+            self.assertAlmostEqual(seat.center[1], z, delta=5.0)
+
+
+    def test_cushion_seams_split_the_seats(self):
+        surface = find_seat_surface(cushion_sofa(3))
+        seats = surface.seats((0.0, 1.0))  # facing +Z, away from the back
+        self.assertEqual(len(seats), 3)
+        # the figure's left is +X: seat 0 is the +X cushion
+        self.assertEqual([s.index for s in seats], [0, 1, 2])
+        for seat, x in zip(seats, (60.0, 0.0, -60.0)):
+            self.assertAlmostEqual(seat.center[0], x, delta=4.0)
+            self.assertAlmostEqual(seat.width, 60.0, delta=8.0)
+
+    def test_two_cushions_are_two_seats_not_one_on_the_seam(self):
+        seats = find_seat_surface(cushion_sofa(2)).seats((0.0, 1.0))
+        self.assertEqual(len(seats), 2)
+        self.assertAlmostEqual(abs(seats[0].center[0]), 30.0, delta=4.0)
+
+    def test_seamless_bench_splits_by_width(self):
+        surface = find_seat_surface(sofa())  # 180 cm, one flat seat
+        self.assertEqual(len(surface.seats((0.0, 1.0))), 3)
+        bed_surface = find_seat_surface(bed())
+        self.assertEqual(len(bed_surface.seats((1.0, 0.0))), 3)  # sat on from the side: along its length
+        self.assertEqual(len(bed_surface.seats((0.0, 1.0))), 1)  # across its 90 cm width
+        self.assertEqual(len(find_seat_surface(chair()).seats((0.0, 1.0))), 1)
+
+    def test_plan_defaults_to_the_seat_nearest_the_middle(self):
+        verts, pelvis = chair_pose()
+        best = plan_sit(find_seat_surface(cushion_sofa(3)), verts, pelvis)[0]
+        self.assertTrue(best.against_back)
+        self.assertAlmostEqual(best.seat_point[0], 0.0, delta=4.0)
+        self.assertEqual((best.seat_index, best.seat_count), (1, 3))
+        # two cushions: on one of them, not the seam
+        best = plan_sit(find_seat_surface(cushion_sofa(2)), verts, pelvis)[0]
+        self.assertAlmostEqual(abs(best.seat_point[0]), 30.0, delta=4.0)
+        self.assertTrue(best.fit.passed, best.fit)
+
+    def test_plan_seat_index(self):
+        verts, pelvis = chair_pose()
+        surface = find_seat_surface(cushion_sofa(3))
+        left = plan_sit(surface, verts, pelvis, seat=0)[0]
+        self.assertAlmostEqual(left.seat_point[0], 60.0, delta=4.0)
+        self.assertTrue(left.fit.passed, left.fit)
+        right = plan_sit(surface, verts, pelvis, seat=-1)[0]
+        self.assertAlmostEqual(right.seat_point[0], -60.0, delta=4.0)
+        self.assertEqual(right.seat_index, 2)
+        with self.assertRaisesRegex(ValueError, "seat 5"):
+            plan_sit(surface, verts, pelvis, seat=5)
+        with self.assertRaisesRegex(ValueError, "not both"):
+            plan_sit(surface, verts, pelvis, seat=0, near=(0.0, 0.0))
+
+    def test_plan_near_point(self):
+        verts, pelvis = chair_pose()
+        surface = find_seat_surface(cushion_sofa(3))
+        plan = plan_sit(surface, verts, pelvis, near=(-70.0, 50.0))[0]
+        self.assertEqual(plan.seat_index, 2)
+        self.assertAlmostEqual(plan.seat_point[0], -70.0, delta=1.0)  # inside that cushion: right there
+        # near the seam: pulled into the nearer cushion, hips clear of the seam
+        plan = plan_sit(surface, verts, pelvis, near=(-31.0, 0.0))[0]
+        self.assertEqual(plan.seat_index, 2)
+        self.assertLessEqual(plan.seat_point[0], -31.0 - 10.0)
+
+    def test_plan_near_point_on_a_bed_side(self):
+        verts, pelvis = chair_pose()
+        best = plan_sit(find_seat_surface(bed()), verts, pelvis, near=(-60.0, 50.0))[0]
+        self.assertAlmostEqual((best.yaw_degrees + 180.0) % 360.0 - 180.0, -90.0)  # off the -X side, towards it
+        self.assertAlmostEqual(best.seat_point[2], 50.0, delta=1.0)
+        self.assertTrue(best.fit.passed, best.fit)
+
+    def test_deep_sofa_sits_forward_with_the_knees_over_the_edge(self):
+        # 60 cm deep: back against the backrest, the 42 cm thighs end inside the
+        # cushion and the calves go through it, so the pelvis comes forward.
+        verts, pelvis = chair_pose()
+        best = plan_sit(find_seat_surface(cushion_sofa(3, depth=60.0)), verts, pelvis)[0]
+        self.assertTrue(best.against_back)  # still faces away from the backrest
+        self.assertTrue(best.fit.passed, best.fit)
+        self.assertAlmostEqual(best.seat_point[2], 30.0 - 42.0, delta=2.5)  # knees at the front edge
+
+    def test_stray_cells_behind_the_seat_do_not_move_the_rear_edge(self):
+        verts = chair(seat=45) + grid(-4, 4, -40, -36, 44)  # a scrap of low geometry behind the backrest
+        surface = find_seat_surface(verts)
+        self.assertAlmostEqual(surface.rear_edge(), surface.center[2] + 22.0, delta=3.0)  # back edge at z = -22
+
+    def test_sit_on_passes_the_seat_through(self):
+        scene = _FakeScene()
+        result = SitOnTests().sit(cushion_sofa(3), scene, seat=2)
+        self.assertAlmostEqual(result.seat_point[0], -60.0, delta=4.0)
+        self.assertEqual(result.to_dict()["seat"], {"index": 2, "count": 3})
+
+
+class ThicknessTests(unittest.TestCase):
+    def test_measured_thickness(self):
+        self.assertAlmostEqual(find_seat_surface(bed()).thickness, 20.0, delta=0.5)
+        self.assertAlmostEqual(find_seat_surface(chair()).thickness, 4.0, delta=0.5)
+        stool = grid(-15, 15, -15, 15, 70) + post(-14, -14, 0, 70)
+        self.assertIsNone(find_seat_surface(stool).thickness)  # a single sheet
+        self.assertIn("thickness", find_seat_surface(bed()).to_dict())
+
+    def test_shin_in_a_thick_mattress_is_caught(self):
+        surface = find_seat_surface(bed())
+        verts = buttocks((0.0, 0.0), 55.5) + [(0.0, 55.0 - 16.0, 20.0)]  # 16 cm into the 20 cm mattress
+        fit = fit_check(verts, (0.0, 66.0, 0.0), surface)
+        self.assertAlmostEqual(fit.penetration, 16.0, delta=1e-6)
+        self.assertFalse(fit.passed)
+
+    def test_legs_under_a_thin_seat_are_not_penetration(self):
+        surface = find_seat_surface(chair(seat=45))
+        verts = buttocks((0.0, 0.0), 45.5) + [(0.0, 45.0 - 8.0, 5.0)]  # under the 4 cm seat pan
+        self.assertTrue(fit_check(verts, (0.0, 55.0, 0.0), surface).passed)
+        # an explicit depth still wins
+        self.assertFalse(fit_check(verts, (0.0, 55.0, 0.0), surface, depth=12.0).passed)
 
 
 if __name__ == "__main__":

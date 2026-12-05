@@ -108,6 +108,34 @@ All notable changes to DazScript Server are documented here.
   take), turns the figure, stages it with `build_sit_recipe()` and measures
   the result. Live on Genesis 9: gap 0.0 cm on two chairs and a twin bed.
   (daz-mcp-server-dhu.13)
+- dazpy `seat`: pick a seat on sofas, benches and beds. `SeatSurface.seats(forward)`
+  splits the surface across the figure's facing at cushion seams (a column
+  dipping 1.5 cm below the cushions beside it) and gaps, and a seamless
+  stretch every 55 cm, numbered from the seated figure's left. `plan_sit()` /
+  `sit_on()` take `seat=` (index, negative from the right) and `near=(x, z)`
+  (the seat nearest that point, at the point when the hips fit); by default
+  they take the seat nearest the middle, so a two-seat sofa seats on a cushion
+  instead of its seam. Plans and results report `seat: {index, count}`.
+  `fit_check()` and `plan_sit()` now measure penetration down to the seat's
+  measured `SeatSurface.thickness` (top to underside, median over interior
+  cells; at least 3 cm) instead of a fixed 12 cm, so a shin slanting into a
+  20 cm mattress side is caught and calves tucked under a 4 cm chair seat are
+  not. Single-sheet surfaces keep 12 cm; `depth=` still overrides.
+  Fixes from a live three-cushion sofa, where `sit_on` had picked the arm
+  rests: `find_seat_surface()` measures each band's area only over cells
+  whose top it is near (a backrest's front face and the base under the
+  cushions no longer count), and takes the highest band nearly as wide as
+  the widest one with something rising beside it (not the flat top of a deep
+  back cushion, nor arm rests); `rear_edge()` stops at the seat's last full
+  row, not at scraps behind it; and a figure facing away from the backrest
+  sits up to 25 cm forward of it when its knees would not reach a deep seat's
+  front edge. `plan_sit()` / `sit_on()` refuse a figure that is not sitting
+  (skin more than 35 cm under the pelvis: the feet of a standing figure, which
+  had "passed" standing on the cushion), and `sit_on()` waits out a busy
+  Studio for up to 120 s, as recipes do (it is busy for a moment after a pose
+  change re-fits clothing). Live on Genesis 9: all three seats and two `near`
+  points pass with a 0.0 cm gap and no penetration; clothed, the trousers
+  rest 0.56 cm into the cushion, inside the 1 cm limit. (daz-mcp-server-dhu.24)
 
 ### Fixed
 

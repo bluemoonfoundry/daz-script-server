@@ -23,6 +23,7 @@ live scene: reads the prop, plans, stages the figure with
 
 from __future__ import annotations
 
+import contextlib
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -41,6 +42,8 @@ MIN_SEAT_HEIGHT_CM = 15.0
 MIN_SEAT_AREA_CM2 = 600.0
 #: A band counts as a candidate when its area is at least this share of the widest band.
 AREA_SHARE = 0.5
+#: Of the bands with a backrest beside them, the seat is the highest at least this share as wide as the widest.
+BACKED_AREA_SHARE = 0.8
 #: A surface is everything within this many cm of the chosen band.
 SURFACE_SLAB_CM = 8.0
 
@@ -51,6 +54,61 @@ MAX_PENETRATION_CM = 1.0
 PENETRATION_DEPTH_CM = 12.0
 #: Radius around the pelvis bone, in the floor plane, that counts as the buttocks.
 PELVIS_RADIUS_CM = 12.0
+#: Seated, the buttocks are 10-20 cm under the pelvis bone; skin further down under it is the feet of a standing figure.
+MAX_SEATED_CLEARANCE_CM = 35.0
+#: Penetration depth never goes below this, however thin the measured seat, in cm.
+MIN_PENETRATION_DEPTH_CM = 3.0
+
+#: Thickness: a seat's underside lies at least this far below its top (quilting, a domed top), in cm.
+THICKNESS_MIN_GAP_CM = 1.5
+#: An underside deeper than this is the frame or floor under an open shell, not the seat's own, in cm.
+MAX_THICKNESS_CM = 40.0
+
+#: Width one person takes, in cm: a seamless bench or bed side holds ``floor(width / this)`` seats.
+SEAT_WIDTH_CM = 55.0
+#: Least width of a seat (one cushion), in cm.
+MIN_SEAT_WIDTH_CM = 35.0
+#: A seam between cushions dips at least this far below the cushions on both sides, in cm.
+SEAM_DIP_CM = 1.5
+#: Percentile of a column's heights used for the seam profile (a domed cushion's crown, not its rim).
+SEAM_PERCENTILE = 0.75
+#: An end column of the seat row with fewer cells than this share of a typical column is a rim, not seat.
+SPARSE_COLUMN_SHARE = 0.5
+#: Furthest a figure facing away from the backrest sits forward of it, so its knees clear a deep seat's front edge, in cm.
+MAX_SIT_FORWARD_CM = 25.0
+#: Half a hip width: a ``near`` point is kept this far inside its seat's edges, in cm.
+HIP_HALF_WIDTH_CM = 18.0
+
+
+@dataclass(frozen=True)
+class Seat:
+    """One seat spot on a :class:`SeatSurface`, for a figure facing a given way.
+
+    Seats run across the figure's facing (along a sofa for a figure facing out
+    of it, along a bed's length for one sitting on its side), split at cushion
+    seams and gaps, and a wide seamless stretch split by :data:`SEAT_WIDTH_CM`.
+
+    Attributes:
+        index: Position from the seated figure's left (0) to its right.
+        center: Floor point ``(x, z)`` of the seat's middle, on the line
+            through the surface's centre.
+        offset: :attr:`center` as a distance toward the figure's left from the
+            surface's centre, in cm.
+        span: ``(low, high)`` offsets of the seat's edges, in cm.
+    """
+
+    index: int
+    center: tuple[float, float]
+    offset: float
+    span: tuple[float, float]
+
+    @property
+    def width(self) -> float:
+        return self.span[1] - self.span[0]
+
+    def to_dict(self) -> dict:
+        return {"index": self.index, "center": list(self.center), "offset": self.offset,
+                "span": list(self.span), "width": self.width}
 
 
 @dataclass(frozen=True)
@@ -71,6 +129,9 @@ class SeatSurface:
             whatever rises above the surface (the backrest), or ``None`` when
             nothing does (a stool, a bed without a headboard). A figure sitting
             down faces the other way.
+        thickness: Median depth from the top to the underside over interior
+            cells, in cm (a mattress, a cushion over its seat pan), or ``None``
+            when the surface is a single sheet with nothing under it.
     """
 
     height: float
@@ -82,6 +143,20 @@ class SeatSurface:
     prop_bottom: float = 0.0
     prop_top: float = 0.0
     back_direction: tuple[float, float] | None = None
+    thickness: float | None = None
+
+    @property
+    def penetration_depth(self) -> float:
+        """How deep under the top a figure vertex counts as inside the seat, in cm.
+
+        The measured :attr:`thickness` (so a shin slanting back into a thick
+        mattress side counts, and calves tucked under a thin chair seat do
+        not), else :data:`PENETRATION_DEPTH_CM`; never under
+        :data:`MIN_PENETRATION_DEPTH_CM`.
+        """
+        if self.thickness is None:
+            return PENETRATION_DEPTH_CM
+        return max(MIN_PENETRATION_DEPTH_CM, self.thickness)
 
     def height_at(self, x: float, z: float) -> float | None:
         """Surface height above floor point ``(x, z)``, or ``None`` off the surface."""
@@ -94,28 +169,109 @@ class SeatSurface:
         holds whatever hangs just past the edge (calves below the front of a
         chair), so penetration is measured over interior cells only.
         """
-        i, k = _cell_of(x, z, self.cell)
-        return all(c in self.heights for c in ((i, k), (i - 1, k), (i + 1, k), (i, k - 1), (i, k + 1)))
+        return _interior(self.heights, _cell_of(x, z, self.cell))
 
-    def rear_edge(self, direction: tuple[float, float] | None = None, lateral: float = 15.0) -> float | None:
-        """How far the surface reaches from :attr:`center` toward *direction*, in cm.
+    def rear_edge(
+        self,
+        direction: tuple[float, float] | None = None,
+        lateral: float = 15.0,
+        origin: tuple[float, float] | None = None,
+    ) -> float | None:
+        """How far the surface reaches from *origin* toward *direction*, in cm.
 
-        Measured along the centre line: only cells within *lateral* cm of it
-        sideways count, so a strip of mattress beside the pillows does not set
-        the rear edge. *direction* defaults to :attr:`back_direction`.
+        Measured along the line through *origin* (default :attr:`center`):
+        only cells within *lateral* cm of it sideways count, so a strip of
+        mattress beside the pillows does not set the rear edge. *direction*
+        defaults to :attr:`back_direction`.
+
+        The strip is walked outward one cell-deep row at a time. A row counts
+        when it holds at least half the median row's cells; one thin or empty
+        row is stepped over only when a full one follows (meshes leave
+        vertex-free columns inside a seat). So scraps behind the seat (the low
+        gap between two back cushions) do not extend the reach.
         """
         direction = direction or self.back_direction
         if direction is None:
             return None
         dx, dz = direction
-        cx, _, cz = self.center
-        reach = None
+        cx, cz = origin if origin is not None else (self.center[0], self.center[2])
+        rows: dict[int, list[float]] = {}
         for i, k in self.heights:
             ox, oz = (i + 0.5) * self.cell - cx, (k + 0.5) * self.cell - cz
             if abs(ox * dz - oz * dx) <= lateral:
-                along = ox * dx + oz * dz + self.cell / 2 * (abs(dx) + abs(dz))
-                reach = along if reach is None else max(reach, along)
-        return reach
+                along = ox * dx + oz * dz
+                rows.setdefault(math.floor(along / self.cell + 0.5), []).append(along)
+        if not rows:
+            return None
+        full = 0.5 * _percentile([len(r) for r in rows.values()], 0.5)
+
+        def dense(row: int) -> bool:
+            return len(rows.get(row, ())) >= full
+
+        last = 0
+        while True:
+            if dense(last + 1):
+                last += 1
+            elif dense(last + 2):
+                last += 2
+            else:
+                break
+        reached = [a for row, alongs in rows.items() if row <= last for a in alongs]
+        if not reached:
+            return None
+        return max(reached) + self.cell / 2 * (abs(dx) + abs(dz))
+
+    def seats(
+        self,
+        forward: tuple[float, float],
+        *,
+        seat_width: float = SEAT_WIDTH_CM,
+        min_width: float = MIN_SEAT_WIDTH_CM,
+        seam_dip: float = SEAM_DIP_CM,
+    ) -> list[Seat]:
+        """The seat spots for a figure facing *forward* ``(x, z)``, from its left to its right.
+
+        The height map is profiled across the facing, one column per cell; a
+        column missing (a gap between cushions) or dipping *seam_dip* cm below
+        the cushions on both sides (a seam) splits it, as long as every piece
+        stays *min_width* wide. Each piece then holds
+        ``max(1, floor(width / seat_width))`` seats. A chair has one seat, a
+        three-cushion sofa three, a 190 cm bed sat on from its side three.
+        """
+        fx, fz = forward
+        lx, lz = fz, -fx  # the seated figure's left (Genesis faces +Z, its left is +X)
+        cx, _, cz = self.center
+        cell = self.cell
+        columns: dict[int, list[float]] = {}
+        for (i, k), h in self.heights.items():
+            u = ((i + 0.5) * cell - cx) * lx + ((k + 0.5) * cell - cz) * lz
+            columns.setdefault(math.floor(u / cell), []).append(h)
+        profile = {j: _percentile(hs, SEAM_PERCENTILE) for j, hs in columns.items()}
+        # Columns with few cells at the ends of a run are a rim or the lip of
+        # an arm rest, not seat.
+        typical = _percentile([len(hs) for hs in columns.values()], 0.5)
+        sparse = {j for j, hs in columns.items() if len(hs) < SPARSE_COLUMN_SHARE * typical}
+
+        pieces: list[list[int]] = []
+        for run in _runs(sorted(profile)):
+            while len(run) > 1 and run[0] in sparse:
+                run = run[1:]
+            while len(run) > 1 and run[-1] in sparse:
+                run = run[:-1]
+            pieces.extend(_split_at_seams(run, profile, cell, min_width, seat_width, seam_dip))
+        wide = [p for p in pieces if len(p) * cell >= min_width]
+        if not wide:
+            wide = [max(pieces, key=len)]
+
+        spots: list[tuple[float, float, float]] = []
+        for piece in wide:
+            lo, hi = piece[0] * cell, (piece[-1] + 1) * cell
+            n = max(1, math.floor((hi - lo) / seat_width))
+            step = (hi - lo) / n
+            spots.extend((lo + (s + 0.5) * step, lo + s * step, lo + (s + 1) * step) for s in range(n))
+        spots.sort(key=lambda spot: -spot[0])
+        return [Seat(index=n, center=(cx + lx * u, cz + lz * u), offset=u, span=(lo, hi))
+                for n, (u, lo, hi) in enumerate(spots)]
 
     def seat_point(self, pelvis_clearance: float = 0.0, rear_reach: float | None = None) -> Point:
         """Where the pelvis bone goes.
@@ -148,6 +304,7 @@ class SeatSurface:
             "back_direction": list(self.back_direction) if self.back_direction else None,
             "cells": len(self.heights),
             "cell": self.cell,
+            "thickness": self.thickness,
         }
 
 
@@ -161,8 +318,8 @@ class FitCheck:
             ``None`` when no figure vertex lies over the surface near the pelvis.
         penetration: Deepest figure vertex below the surface over it, in cm
             (0 when nothing sinks in). Only interior cells count (see
-            :meth:`SeatSurface.is_interior`), and vertices more than
-            :data:`PENETRATION_DEPTH_CM` below are under the seat.
+            :meth:`SeatSurface.is_interior`), and vertices deeper than
+            :attr:`SeatSurface.penetration_depth` are under the seat.
         penetrating_vertices: How many vertices sink in more than the limit.
         max_gap: The ``pelvis_gap`` limit used.
         max_penetration: The ``penetration`` limit used.
@@ -199,6 +356,55 @@ class FitCheck:
 
 def _cell_of(x: float, z: float, cell: float) -> Cell:
     return (math.floor(x / cell), math.floor(z / cell))
+
+
+def _interior(heights: dict[Cell, float], c: Cell) -> bool:
+    i, k = c
+    return all(n in heights for n in ((i, k), (i - 1, k), (i + 1, k), (i, k - 1), (i, k + 1)))
+
+
+def _percentile(values: Sequence[float], q: float) -> float:
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(q * len(ordered)))]
+
+
+def _runs(columns: Sequence[int]) -> list[list[int]]:
+    """Split sorted column indices into runs of consecutive ones."""
+    runs: list[list[int]] = []
+    for j in columns:
+        if runs and j == runs[-1][-1] + 1:
+            runs[-1].append(j)
+        else:
+            runs.append([j])
+    return runs
+
+
+def _split_at_seams(
+    run: list[int], profile: dict[int, float], cell: float, min_width: float, window: float, dip: float,
+) -> list[list[int]]:
+    """Split a run of columns at seams, deepest first, keeping every piece *min_width* wide.
+
+    A seam column is a local low at least *dip* below the highest column
+    within *window* cm on each side. The seam column itself belongs to no seat.
+    """
+    reach = max(1, math.ceil(window / cell))
+    candidates = []
+    for n, j in enumerate(run):
+        left, right = run[max(0, n - reach):n], run[n + 1:n + 1 + reach]
+        if not left or not right:
+            continue
+        h = profile[j]
+        depth = min(max(profile[c] for c in left), max(profile[c] for c in right)) - h
+        if depth >= dip and h <= profile[left[-1]] and h <= profile[right[0]]:
+            candidates.append((depth, n))
+    cuts: list[int] = []
+    for _, n in sorted(candidates, reverse=True):
+        bounds = sorted(cuts + [n])
+        edges = [-1] + bounds + [len(run)]
+        if all((b - a - 1) * cell >= min_width for a, b in zip(edges, edges[1:])):
+            cuts = bounds
+    edges = [-1] + cuts + [len(run)]
+    return [run[a + 1:b] for a, b in zip(edges, edges[1:]) if b - a > 1]
 
 
 def _in_footprint(p: Sequence[float], footprint: tuple[float, float, float, float] | None) -> bool:
@@ -242,10 +448,21 @@ def find_seat_surface(
     bottom = min(p[1] for p in points)
     top = max(p[1] for p in points)
 
-    # Floor-plan cells each height band touches; area = cells x cell^2.
+    # Floor-plan cells each height band touches near the cell's top; area =
+    # cells x cell^2. Only the top of each cell counts: a backrest's front
+    # face passes through every band below its top along the whole sofa, and
+    # a base frame under the cushions is wider than the seat, but neither is
+    # anything to sit on.
+    cell_top: dict[Cell, float] = {}
+    for x, y, z in points:
+        c = _cell_of(x, z, cell)
+        if y > cell_top.get(c, -math.inf):
+            cell_top[c] = y
     bands: dict[int, set[Cell]] = {}
     for x, y, z in points:
-        bands.setdefault(math.floor((y - bottom) / bin_size), set()).add(_cell_of(x, z, cell))
+        c = _cell_of(x, z, cell)
+        if y >= cell_top[c] - SURFACE_SLAB_CM:
+            bands.setdefault(math.floor((y - bottom) / bin_size), set()).add(c)
     first = math.floor(min_height / bin_size)
     cell_area = cell * cell
     areas = {b: len(cells) * cell_area for b, cells in bands.items() if b >= first}
@@ -255,57 +472,86 @@ def find_seat_surface(
     if widest < min_area:
         return None
     floor_area = max(min_area, area_share * widest)
-    chosen = max(b for b, a in areas.items() if a >= floor_area)
-    band_low = bottom + chosen * bin_size
-    band_high = band_low + bin_size
+    candidates = sorted((b for b, a in areas.items() if a >= floor_area), reverse=True)
 
-    # The surface: every cell inside the outline of the wide bands at and just
-    # below the chosen one (on a domed cushion the highest wide band is a ring
-    # inside the rim), at its top vertex up to a slab above the band. Cells
-    # with vertices rising past the slab are the backrest or arm sides.
-    slab_low = band_low - SURFACE_SLAB_CM
-    outline = [c for b, a in areas.items()
-               if a >= floor_area and b <= chosen and bottom + b * bin_size >= slab_low
-               for c in bands[b]]
-    i_lo, i_hi = min(c[0] for c in outline), max(c[0] for c in outline)
-    k_lo, k_hi = min(c[1] for c in outline), max(c[1] for c in outline)
-    slab_high = band_high + SURFACE_SLAB_CM
-    heights: dict[Cell, float] = {}
-    rising: set[Cell] = set()
-    tall: set[Cell] = set()  # one cell wider, to catch a backrest standing just behind the seat
-    for x, y, z in points:
-        if y < slab_low:
-            continue
-        c = _cell_of(x, z, cell)
-        if not (i_lo - 1 <= c[0] <= i_hi + 1 and k_lo - 1 <= c[1] <= k_hi + 1):
-            continue
-        if y > slab_high + SURFACE_SLAB_CM:
-            tall.add(c)
-        if not (i_lo <= c[0] <= i_hi and k_lo <= c[1] <= k_hi):
-            continue
-        if y > slab_high:
-            rising.add(c)
-        elif y > heights.get(c, -math.inf):
-            heights[c] = y
-    for c in rising:
-        heights.pop(c, None)
-    if not heights:
+    def surface_at(chosen: int) -> SeatSurface | None:
+        band_low = bottom + chosen * bin_size
+        band_high = band_low + bin_size
+
+        # The surface: every cell inside the outline of the wide bands at and just
+        # below the chosen one (on a domed cushion the highest wide band is a ring
+        # inside the rim), at its top vertex up to a slab above the band. Cells
+        # with vertices rising past the slab are the backrest or arm sides.
+        slab_low = band_low - SURFACE_SLAB_CM
+        outline = [c for b, a in areas.items()
+                   if a >= floor_area and b <= chosen and bottom + b * bin_size >= slab_low
+                   for c in bands[b]]
+        i_lo, i_hi = min(c[0] for c in outline), max(c[0] for c in outline)
+        k_lo, k_hi = min(c[1] for c in outline), max(c[1] for c in outline)
+        slab_high = band_high + SURFACE_SLAB_CM
+        heights: dict[Cell, float] = {}
+        rising: set[Cell] = set()
+        tall: set[Cell] = set()  # one cell wider, to catch a backrest standing just behind the seat
+        for x, y, z in points:
+            if y < slab_low:
+                continue
+            c = _cell_of(x, z, cell)
+            if not (i_lo - 1 <= c[0] <= i_hi + 1 and k_lo - 1 <= c[1] <= k_hi + 1):
+                continue
+            if y > slab_high + SURFACE_SLAB_CM:
+                tall.add(c)
+            if not (i_lo <= c[0] <= i_hi and k_lo <= c[1] <= k_hi):
+                continue
+            if y > slab_high:
+                rising.add(c)
+            elif y > heights.get(c, -math.inf):
+                heights[c] = y
+        for c in rising:
+            heights.pop(c, None)
+        if not heights:
+            return None
+        # Thickness: in each interior cell, the highest vertex clearly below the top is the underside.
+        under: dict[Cell, float] = {}
+        for x, y, z in points:
+            c = _cell_of(x, z, cell)
+            top_here = heights.get(c)
+            if top_here is not None and y <= top_here - THICKNESS_MIN_GAP_CM and y > under.get(c, -math.inf):
+                under[c] = y
+        depths = [heights[c] - y for c, y in under.items()
+                  if _interior(heights, c) and heights[c] - y <= MAX_THICKNESS_CM]
+        thickness = _percentile(depths, 0.5) if depths else None
+
+        cx = sum((i + 0.5) * cell for i, _ in heights) / len(heights)
+        cz = sum((k + 0.5) * cell for _, k in heights) / len(heights)
+        height = _height_near(heights, cx, cz, cell)
+
+        return SeatSurface(
+            height=height,
+            center=(cx, height, cz),
+            heights=heights,
+            cell=cell,
+            area=len(heights) * cell_area,
+            band=(band_low, band_high),
+            prop_bottom=bottom,
+            prop_top=top,
+            back_direction=_back_direction(tall, cx, cz, cell),
+            thickness=thickness,
+        )
+
+    # The seat is the widest flat band with something rising beside it (a
+    # backrest, a headboard): of those, the highest that is nearly as wide.
+    # Not the flat top of a deep sofa back (higher, but nothing rises behind
+    # it), nor arm rests or pillows (the back rises beside them, but they are
+    # much smaller). With nothing rising beside any band (a stool, a bed
+    # without a headboard), the highest candidate.
+    found = [(b, f) for b in candidates if (f := surface_at(b)) is not None]
+    if not found:
         return None
-    cx = sum((i + 0.5) * cell for i, _ in heights) / len(heights)
-    cz = sum((k + 0.5) * cell for _, k in heights) / len(heights)
-    height = _height_near(heights, cx, cz, cell)
-
-    return SeatSurface(
-        height=height,
-        center=(cx, height, cz),
-        heights=heights,
-        cell=cell,
-        area=len(heights) * cell_area,
-        band=(band_low, band_high),
-        prop_bottom=bottom,
-        prop_top=top,
-        back_direction=_back_direction(tall, cx, cz, cell),
-    )
+    backed = [(b, f) for b, f in found if f.back_direction is not None]
+    if backed:
+        widest_backed = max(areas[b] for b, _ in backed)
+        return next(f for b, f in backed if areas[b] >= BACKED_AREA_SHARE * widest_backed)
+    return found[0][1]
 
 
 def _height_near(heights: dict[Cell, float], x: float, z: float, cell: float) -> float:
@@ -404,7 +650,7 @@ def fit_check(
     max_gap: float = MAX_PELVIS_GAP_CM,
     max_penetration: float = MAX_PENETRATION_CM,
     pelvis_radius: float = PELVIS_RADIUS_CM,
-    depth: float = PENETRATION_DEPTH_CM,
+    depth: float | None = None,
 ) -> FitCheck:
     """Check a seated figure against the surface it sits on.
 
@@ -417,8 +663,11 @@ def fit_check(
         pelvis_radius: Floor-plane radius around the pelvis that counts as the
             buttocks.
         depth: Vertices deeper than this below the surface are under the seat
-            and are not counted.
+            and are not counted. Defaults to the surface's
+            :attr:`~SeatSurface.penetration_depth` (its measured thickness).
     """
+    if depth is None:
+        depth = surface.penetration_depth
     px, pz = float(pelvis[0]), float(pelvis[2])
     r2 = pelvis_radius * pelvis_radius
     gap: float | None = None
@@ -535,10 +784,14 @@ class SitPlan:
     Attributes:
         yaw_degrees: The figure's Y rotation.
         forward: The direction the figure faces, ``(x, z)``.
-        against_back: Whether the figure sits back against the backrest
-            (otherwise its knees are at the front edge).
+        against_back: Whether the figure faces away from the backrest. It
+            sits back against it, or forward of it when its knees would not
+            reach the front edge (a deep sofa).
         seat_point: Where the pelvis bone goes.
         fit: :func:`fit_check` of the figure moved there.
+        seat_index: Which of :meth:`SeatSurface.seats` for this facing it
+            sits on, counted from the figure's left.
+        seat_count: How many seats that facing has.
     """
 
     yaw_degrees: float
@@ -546,6 +799,8 @@ class SitPlan:
     against_back: bool
     seat_point: Point
     fit: FitCheck
+    seat_index: int = 0
+    seat_count: int = 1
 
     def to_dict(self) -> dict:
         return {
@@ -553,6 +808,7 @@ class SitPlan:
             "forward": list(self.forward),
             "against_back": self.against_back,
             "seat_point": list(self.seat_point),
+            "seat": {"index": self.seat_index, "count": self.seat_count},
             "fit_check": self.fit.to_dict(),
         }
 
@@ -565,6 +821,8 @@ def plan_sit(
     figure_yaw: float = 0.0,
     prop_yaw: float = 0.0,
     turn: bool = True,
+    seat: int | None = None,
+    near: tuple[float, float] | None = None,
     max_gap: float = MAX_PELVIS_GAP_CM,
     max_penetration: float = MAX_PENETRATION_CM,
 ) -> list[SitPlan]:
@@ -573,10 +831,13 @@ def plan_sit(
     Facings tried, in order: away from the backrest (snapped to the prop's
     axes), then the prop's other axes nearest the figure's current facing
     first; never facing the backrest. With *turn* false only the current
-    facing is tried. For each, the figure's vertices are turned, the pelvis
-    placed (back against the backrest, or knees at the front edge when there
-    is none behind, see :func:`overhang_reach`), lowered until the buttocks touch the height map, and
-    checked with :func:`fit_check`.
+    facing is tried. For each, a seat is picked (:meth:`SeatSurface.seats`:
+    by *seat*, by *near*, else the one nearest the middle, so a two-seat sofa
+    seats on a cushion rather than the seam), the figure's vertices are
+    turned, the pelvis placed on the line through that seat (back against the
+    backrest, or knees at the front edge when there is none behind, see
+    :func:`overhang_reach`), lowered until the buttocks touch the height map,
+    and checked with :func:`fit_check`.
 
     Args:
         surface: The seat.
@@ -585,16 +846,35 @@ def plan_sit(
         figure_yaw: The figure's current Y rotation, in degrees.
         prop_yaw: The prop's Y rotation, in degrees.
         turn: Try other facings than the current one.
+        seat: Seat index from the seated figure's left (0) to its right;
+            negative counts from the right. Facings with fewer seats are
+            skipped.
+        near: Floor point ``(x, z)``: sit in the seat nearest it, at the
+            point itself when it lies inside that seat with room for the hips
+            (:data:`HIP_HALF_WIDTH_CM`). Among passing facings, the one that
+            sits nearest the point wins after facing away from a backrest.
         max_gap: fit_check gap limit, in cm.
         max_penetration: fit_check penetration limit, in cm.
 
     Returns:
         Plans that pass fit_check in the order above, then the rest by least
         penetration. Empty when the pelvis cannot be placed over the surface.
+
+    Raises:
+        ValueError: *seat* is out of range for every facing tried, both
+            *seat* and *near* are given, or the figure is not sitting (skin
+            more than :data:`MAX_SEATED_CLEARANCE_CM` under the pelvis: the
+            feet of a standing figure).
     """
+    if seat is not None and near is not None:
+        raise ValueError("pass seat or near, not both")
     clearance = pelvis_clearance(figure_vertices, pelvis)
     if clearance is None:
         return []
+    if clearance > MAX_SEATED_CLEARANCE_CM:
+        raise ValueError(
+            f"the figure is not in a sitting pose: the lowest skin under its pelvis is {clearance:.0f} cm "
+            f"down (seated it is 10-20 cm, the buttocks); load a sitting pose first")
     back = surface.back_direction
     if back is not None:
         back = snap_direction(back, prop_yaw)
@@ -613,24 +893,38 @@ def plan_sit(
             if all(_angle_between(a, y) >= 1.0 for y in yaws):
                 yaws.append(a)
 
-    cx, _, cz = surface.center
+    depth = surface.penetration_depth
     plans: list[SitPlan] = []
+    seat_counts: list[int] = []
     for yaw in yaws:
         rad = math.radians(yaw)
         forward = (math.sin(rad), math.cos(rad))
+        spots = surface.seats(forward)
+        seat_counts.append(len(spots))
+        picked = _pick_seat(surface, spots, forward, seat, near)
+        if picked is None:
+            continue
+        spot, (cx, cz) = picked
         turned = _turn_and_move(figure_vertices, pelvis, yaw - figure_yaw, (float(pelvis[0]), float(pelvis[1]), float(pelvis[2])))
         against_back = back is not None and _angle_between(yaw, _yaw_of((-back[0], -back[1]))) < 1.0
         if against_back:
             assert back is not None
-            edge = surface.rear_edge(back)
-            t = (edge or 0.0) - rear_reach(turned, pelvis, back, below=clearance)
+            edge = surface.rear_edge(back, origin=(cx, cz))
+            t = max(0.0, (edge or 0.0) - rear_reach(turned, pelvis, back, below=clearance))
+            # On a seat deeper than the thighs, sit forward until whatever hangs
+            # below the buttocks clears the front edge, up to MAX_SIT_FORWARD_CM
+            # (further is the foot of a bed: sitting off its side does better).
+            front_dir = (-back[0], -back[1])
+            front = surface.rear_edge(front_dir, origin=(cx, cz))
+            reach = overhang_reach(turned, pelvis, front_dir, clearance, depth=depth)
+            if front is not None and reach is not None:
+                t = max(min(t, reach - front), t - MAX_SIT_FORWARD_CM)
             direction = back
         else:
-            edge = surface.rear_edge(forward)
-            reach = overhang_reach(turned, pelvis, forward, clearance)
-            t = (edge or 0.0) - (reach if reach is not None else 0.0)
+            edge = surface.rear_edge(forward, origin=(cx, cz))
+            reach = overhang_reach(turned, pelvis, forward, clearance, depth=depth)
+            t = max(0.0, (edge or 0.0) - (reach if reach is not None else 0.0))
             direction = forward
-        t = max(0.0, t)
         x, z = cx + direction[0] * t, cz + direction[1] * t
         placed = _turn_and_move(turned, pelvis, 0.0, (x, float(pelvis[1]), z))
         y = rest_height(placed, (x, float(pelvis[1]), z), surface)
@@ -639,10 +933,43 @@ def plan_sit(
         lifted = [(px, py + y - float(pelvis[1]), pz) for px, py, pz in placed]
         fit = fit_check(lifted, (x, y, z), surface, max_gap=max_gap, max_penetration=max_penetration)
         plans.append(SitPlan(yaw_degrees=yaw, forward=forward, against_back=against_back,
-                             seat_point=(x, y, z), fit=fit))
+                             seat_point=(x, y, z), fit=fit, seat_index=spot.index, seat_count=len(spots)))
+    if seat is not None and all(not -n <= seat < n for n in seat_counts):
+        raise ValueError(f"seat {seat} is out of range: the facings tried have "
+                         f"{', '.join(str(n) for n in sorted(set(seat_counts), reverse=True))} seat(s)")
     passing = [p for p in plans if p.fit.passed]
+    if near is not None:
+        passing.sort(key=lambda p: (not p.against_back,
+                                    math.hypot(p.seat_point[0] - near[0], p.seat_point[2] - near[1])))
     failing = sorted((p for p in plans if not p.fit.passed), key=lambda p: (p.fit.penetration, abs(p.fit.pelvis_gap or 99.0)))
     return passing + failing
+
+
+def _pick_seat(
+    surface: SeatSurface,
+    spots: list[Seat],
+    forward: tuple[float, float],
+    seat: int | None,
+    near: tuple[float, float] | None,
+) -> tuple[Seat, tuple[float, float]] | None:
+    """The seat to use and the floor point its sitting line runs through; ``None`` when *seat* is out of range."""
+    if not spots:
+        return None
+    lx, lz = forward[1], -forward[0]
+    cx, _, cz = surface.center
+    if seat is not None:
+        if not -len(spots) <= seat < len(spots):
+            return None
+        spot = spots[seat]
+        return spot, spot.center
+    if near is None:
+        spot = min(spots, key=lambda s: abs(s.offset))
+        return spot, spot.center
+    u = (near[0] - cx) * lx + (near[1] - cz) * lz
+    spot = min(spots, key=lambda s: (max(s.span[0] - u, u - s.span[1], 0.0), abs(u - s.offset)))
+    margin = min(HIP_HALF_WIDTH_CM, spot.width / 2)
+    u = min(max(u, spot.span[0] + margin), spot.span[1] - margin)
+    return spot, (cx + lx * u, cz + lz * u)
 
 
 # ── live scene ────────────────────────────────────────────────────────────────
@@ -680,11 +1007,16 @@ class SitResult:
             "seat_point": list(self.plan.seat_point),
             "yaw_degrees": self.plan.yaw_degrees,
             "against_back": self.plan.against_back,
+            "seat": {"index": self.plan.seat_index, "count": self.plan.seat_count},
             "fit_check": self.fit.to_dict(),
             "plans": [plan.to_dict() for plan in self.plans],
             "interaction": self.interaction.to_dict() if self.interaction is not None else None,
         }
 
+
+#: :func:`sit_on` retries a busy Studio for up to this many seconds (it is busy for a
+#: moment after a pose change re-fits clothing), as recipes do.
+SIT_BUSY_WAIT_S = 120.0
 
 #: Vertices read per DazScript call by :func:`prop_vertices`.
 PROP_CHUNK = 20000
@@ -780,6 +1112,8 @@ def sit_on(
     *,
     footprint: tuple[float, float, float, float] | None = None,
     turn: bool = True,
+    seat: int | None = None,
+    near: tuple[float, float] | None = None,
     max_gap: float = MAX_PELVIS_GAP_CM,
     max_penetration: float = MAX_PENETRATION_CM,
 ) -> SitResult:
@@ -797,19 +1131,45 @@ def sit_on(
     3. Turn the figure and stage it with :func:`~dazpy.build_sit_recipe`.
     4. Measure the result with :func:`fit_check`.
 
+    Calls retry a busy Studio for up to :data:`SIT_BUSY_WAIT_S` seconds
+    (:meth:`~dazpy.DazClient.waiting_out_busy`).
+
     Args:
         scene: A :class:`~dazpy.DazScene`.
         figure: Figure label.
         prop: Label or name of the chair, sofa, bed or other support.
         footprint: Restrict the seat search to ``(min_x, min_z, max_x, max_z)``.
         turn: Let the figure turn (Y rotation). ``False`` keeps its facing.
+        seat: Seat index on a sofa, bench or bed side, from the seated
+            figure's left (0); negative counts from its right. Default: the
+            seat nearest the middle (see :meth:`SeatSurface.seats`).
+        near: Floor point ``(x, z)`` in world cm to sit nearest.
         max_gap: fit_check gap limit, in cm.
         max_penetration: fit_check penetration limit, in cm.
 
     Raises:
-        ValueError: The prop has no surface wide enough to sit on, or the
-            figure has no skin under its pelvis to sit with.
+        ValueError: The prop has no surface wide enough to sit on, the figure
+            is not in a sitting pose or has no skin under its pelvis to sit
+            with, or *seat* is out of range.
     """
+    patient = getattr(scene._client, "waiting_out_busy", None)
+    with patient(SIT_BUSY_WAIT_S) if patient is not None else contextlib.nullcontext():
+        return _sit_on(scene, figure, prop, footprint=footprint, turn=turn, seat=seat, near=near,
+                       max_gap=max_gap, max_penetration=max_penetration)
+
+
+def _sit_on(
+    scene: Any,
+    figure: str,
+    prop: str,
+    *,
+    footprint: tuple[float, float, float, float] | None,
+    turn: bool,
+    seat: int | None,
+    near: tuple[float, float] | None,
+    max_gap: float,
+    max_penetration: float,
+) -> SitResult:
     from ._interaction_recipes import build_sit_recipe
 
     surface = find_seat_surface(prop_vertices(scene, prop), footprint=footprint)
@@ -821,7 +1181,7 @@ def sit_on(
     prop_yaw = (scene.resolve_node(prop).local_euler or (0.0, 0.0, 0.0))[1]
     verts, pelvis = figure_vertices(scene, figure, pelvis_bone)
     plans = plan_sit(surface, verts, pelvis, figure_yaw=figure_yaw, prop_yaw=prop_yaw, turn=turn,
-                     max_gap=max_gap, max_penetration=max_penetration)
+                     seat=seat, near=near, max_gap=max_gap, max_penetration=max_penetration)
     if not plans:
         raise ValueError(f"cannot seat {figure!r} on {prop!r}: no skin under the {pelvis_bone!r} bone, "
                          "or the pelvis cannot be placed over the seat")
@@ -839,6 +1199,7 @@ def sit_on(
 
 __all__ = [
     "FitCheck",
+    "Seat",
     "SeatSurface",
     "SitPlan",
     "SitResult",
