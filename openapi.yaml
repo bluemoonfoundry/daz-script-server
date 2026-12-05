@@ -1240,9 +1240,19 @@ paths:
         that title, so a stale or retried request can't answer a different
         prompt. Not refused with `423` and not held behind the script that
         opened the dialog. The click is written to the server log and DAZ
-        Studio's log. The modal state is re-sampled before the response, so
-        `GET /dialog` and `/health` reflect the click at once: inactive if it
-        closed the dialog, or the next dialog if one opened in its place.
+        Studio's log. The click runs in the main thread's next event-loop
+        pass, and the response comes once the button's handler has returned
+        (`click_returned: true`) or has opened a nested modal dialog
+        (`click_returned: false`), so a button that opens another prompt no
+        longer holds the request until that prompt closes; answer the nested
+        dialog with another `/dialog/respond`. The modal state is re-sampled
+        before the response and returned as `modal` (the `GET /dialog`
+        object), so `GET /dialog` and `/health` reflect the click at once:
+        inactive if it closed the dialog, or the nested or next dialog. A
+        handler still busy after 10 s without pumping events gets a 200 with
+        `click_returned: false` and `modal: null` (state unknown). If the
+        dialog closes or changes between the check and the click, nothing is
+        clicked and the answer is `409`.
 
         Out of reach: native OS dialogs (`NO_MODAL_DIALOG`) and progress
         dialogs while DzProgress is active (cancel renders with
@@ -1273,9 +1283,10 @@ paths:
         '409':
           description: |
             Nothing was clicked: no Qt modal dialog is open (`NO_MODAL_DIALOG`),
-            its title differs from `title` (`DIALOG_CHANGED`, `detail` names the
-            open dialog), or no single enabled button has that label
-            (`DIALOG_BUTTON_UNAVAILABLE`, `detail` lists the buttons).
+            its title differs from `title` or it closed or changed before the
+            click ran (`DIALOG_CHANGED`, `detail` says which), or no single
+            enabled button has that label (`DIALOG_BUTTON_UNAVAILABLE`,
+            `detail` lists the buttons).
           content:
             application/json:
               schema:
@@ -1628,7 +1639,7 @@ components:
 
     DialogRespondResponse:
       type: object
-      required: [success, clicked, title, class_name]
+      required: [success, clicked, title, class_name, click_returned, modal]
       properties:
         success:
           type: boolean
@@ -1639,6 +1650,20 @@ components:
           type: string
         class_name:
           type: string
+        click_returned:
+          type: boolean
+          description: |
+            True when the button's handler returned before the response.
+            False when it opened a nested modal (see `modal`) or was still
+            running when the server stopped waiting.
+        modal:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: |
+            The modal state right after the click, as `GET /dialog` returns
+            it (`{"active": false}` when no dialog is open). Null when the
+            click wasn't confirmed within 10 s.
 
     DialogRule:
       type: object

@@ -171,6 +171,16 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- `POST /dialog/respond` no longer hangs when the button opens another modal
+  dialog (seen live: a `DzBasicDialog` whose "Open" button calls
+  `MessageBox.information`). The click used to run inside the HTTP call, and
+  a nested `exec()` kept it from returning until the nested dialog closed, so
+  the request timed out. The click now runs in the next event-loop pass and
+  the response comes once the handler has returned or opened a nested dialog,
+  with two new fields: `click_returned` and `modal` (the modal state right
+  after the click, as `GET /dialog` returns it: the nested dialog, which
+  another `/dialog/respond` can answer). A dialog that closes between the
+  check and the click gets `409 DIALOG_CHANGED`. (daz-mcp-server-0d4)
 - `/render`, `/render/batch` and `/render/animation` with `width`/`height`
   rendered at the camera's own size when the camera has "Use Local
   Dimensions" on: such a camera renders at its "Pixel Size" and ignores the

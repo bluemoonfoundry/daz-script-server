@@ -873,7 +873,7 @@ static QAbstractButton* findDialogButton(QWidget* modal, const QString& wanted, 
 	return nullptr;
 }
 
-HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody)
+HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody, const DialogClickPtr& click)
 {
 	QVariantMap body;
 	std::string parseErrDetail;
@@ -904,39 +904,130 @@ HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody)
 			"open dialog is titled \"" + JsonStd::qstrToStd(title) + "\"")));
 
 	std::string why;
-	QAbstractButton* button = findDialogButton(modal, wanted, &why);
-	if (!button)
+	if (!findDialogButton(modal, wanted, &why))
 		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_BUTTON_UNAVAILABLE, why)));
 
 	const QMetaObject* mo = modal->metaObject();
-	const QString className = QString::fromLatin1((mo && mo->className()) ? mo->className() : "");
+	click->dialog    = modal;
+	click->wanted    = wanted;
+	click->title     = title;
+	click->className = QString::fromLatin1((mo && mo->className()) ? mo->className() : "");
+
+	// Click from a fresh event-loop pass, as auto-dismiss does (0d4): a button
+	// whose handler opens another modal (exec()) doesn't return until that
+	// one closes, so clicking here would hold this request just as long.
+	// (Queued slot, not a QTimer functor: Qt4 has no functor singleShot.)
+	m_queuedDialogClicks.append(click);
+	if (!QMetaObject::invokeMethod(this, "runQueuedDialogClick", Qt::QueuedConnection)) {
+		m_queuedDialogClicks.removeAll(click);
+		return HttpResult(500, stdToQBA(ErrorResponse::build(ErrorCode::INTERNAL_ERROR,
+			"could not queue the click")));
+	}
+	click->queued = true;
+	// Sent only if the worker gives up waiting: the click is queued, but
+	// what it did is unknown.
+	return dialogClickResult(click, false, false);
+}
+
+// The 200 body for a click. returned: the button's handler has returned.
+// sampled: the modal state was just re-sampled, so "modal" is GET /dialog's
+// object (inactive, the same dialog if the button didn't close it, or a
+// nested/next dialog); otherwise null (handleDialogRespond()'s fallback body,
+// sent when the click isn't confirmed in time).
+HttpResult DzScriptServerPane::dialogClickResult(const DialogClickPtr& click, bool returned,
+                                                 bool sampled) const
+{
+	JsonBuilder jb;
+	jb.startObject();
+	jb.addMember("success",    true);
+	jb.addMember("clicked",    click->wanted);
+	jb.addMember("title",      click->title);
+	jb.addMember("class_name", click->className);
+	jb.addMember("click_returned", returned);
+	jb.finishObject();
+	std::string out = JsonStd::qstrToStd(jb.toString());
+	// Splice "modal" in before the closing brace: modalJson() is already JSON.
+	out.erase(out.size() - 1);
+	out += ",\"modal\":";
+	out += sampled ? modalJson() : std::string("null");
+	out += "}";
+	return HttpResult(200, stdToQBA(out));
+}
+
+void DzScriptServerPane::finishDialogClick(const DialogClickPtr& click, const HttpResult& result)
+{
+	if (!click->finished.testAndSetOrdered(0, 1)) return;
+	// The worker may drop the last reference: leave it nothing GUI-bound.
+	click->dialog = nullptr;   // (Qt4 QPointer has no clear())
+	click->result = result;
+	click->done.release();
+}
+
+void DzScriptServerPane::runQueuedDialogClick()
+{
+	if (m_queuedDialogClicks.isEmpty()) return;
+	const DialogClickPtr click = m_queuedDialogClicks.takeFirst();
+
+	// Re-verify: the dialog may have closed or changed (a script, a person,
+	// an auto-dismiss rule) since handleDialogRespond() checked it.
+	QWidget* modal = click->dialog.data();
+	if (!modal || respondableModal() != modal) {
+		finishDialogClick(click, HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_CHANGED,
+			"the dialog closed before the click; nothing was clicked"))));
+		return;
+	}
+	if (modal->windowTitle().trimmed() != click->title) {
+		finishDialogClick(click, HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_CHANGED,
+			"open dialog is now titled \"" + JsonStd::qstrToStd(modal->windowTitle().trimmed()) + "\""))));
+		return;
+	}
+	std::string why;
+	QAbstractButton* button = findDialogButton(modal, click->wanted, &why);
+	if (!button) {
+		finishDialogClick(click, HttpResult(409, stdToQBA(
+			ErrorResponse::build(ErrorCode::DIALOG_BUTTON_UNAVAILABLE, why))));
+		return;
+	}
 
 	// Audit before clicking: the click can run arbitrary code (the dialog's
 	// owner resumes once its event loop returns) and may delete the dialog.
 	const QString audit = QString("[DIALOG] clicked \"%1\" on \"%2\" (%3)")
-		.arg(wanted).arg(title).arg(className);
+		.arg(click->wanted).arg(click->title).arg(click->className);
 	appendLog(audit);
 	dzApp->log(QString("DazScriptServer: ") + audit);
 
-	// Synchronous click: QDialog/QMessageBox record the result and quit their
-	// exec() loop, which returns once this call is back in that loop.
+	// Posted before the click, so it runs in the first event-loop pass after
+	// the click is dispatched: inside a nested modal's exec() if the handler
+	// opened one (the request is then answered while it stays open), or
+	// after this slot returns, when the click is already finished.
+	m_dialogClicksInFlight.append(click);
+	QMetaObject::invokeMethod(this, "noteDialogClicksDispatched", Qt::QueuedConnection);
+
+	// QDialog/QMessageBox record the result and quit their exec() loop,
+	// which returns once this slot is back in that loop.
 	button->click();
+	m_dialogClicksInFlight.removeAll(click);
 
 	// Re-sample now instead of on the next poll tick: QDialog::done() has
 	// already hidden the dialog, so a client reading GET /dialog right after
-	// this response must not see it still open (a stale snapshot would also
+	// the response must not see it still open (a stale snapshot would also
 	// make a follow-up click fail with NO_MODAL_DIALOG). A button that doesn't
 	// close its dialog, or a new dialog opened by the click, stays reported.
 	sampleModal(steadyNowMs(), DzBackgroundProgress::isActive() || DzProgress::isActive());
+	finishDialogClick(click, dialogClickResult(click, true, true));
+}
 
-	JsonBuilder jb;
-	jb.startObject();
-	jb.addMember("success",    true);
-	jb.addMember("clicked",    wanted);
-	jb.addMember("title",      title);
-	jb.addMember("class_name", className);
-	jb.finishObject();
-	return HttpResult(200, jb.toString().toUtf8());
+// A click's handler pumped the event loop before returning: it opened a
+// nested modal (or shows progress). Answer those requests now, with the
+// modal state as it is (the nested dialog, which another /dialog/respond can
+// click). Clicks already answered are skipped.
+void DzScriptServerPane::noteDialogClicksDispatched()
+{
+	if (m_dialogClicksInFlight.isEmpty()) return;
+	sampleModal(steadyNowMs(), DzBackgroundProgress::isActive() || DzProgress::isActive());
+	const QList<DialogClickPtr> inFlight = m_dialogClicksInFlight;
+	for (int i = 0; i < inFlight.size(); ++i)
+		finishDialogClick(inFlight[i], dialogClickResult(inFlight[i], false, true));
 }
 
 // ─── Dialog auto-dismiss rules (dhu.2) ───────────────────────────────────────

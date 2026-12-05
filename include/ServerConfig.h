@@ -85,6 +85,11 @@ constexpr int MAIN_THREAD_POLL_SLICE_MS = 250;
 // (daz-script-server-hklf).
 constexpr int BUSY_SCRIPT_GRACE_MS = 10000;
 
+// POST /dialog/respond: how long the worker waits, after queueing the click,
+// for the button's handler to return or open a nested modal (0d4). A handler
+// still busy after this gets a 200 with "modal": null (state unknown).
+constexpr int DIALOG_CLICK_CONFIRM_MS = 10000;
+
 // SSE streams (/events, render progress). The keepalive interval is also
 // the subscriber-queue pop timeout; it must stay well under the HTTP write
 // timeout so a keepalive goes out before the stream's wait_writable() check

@@ -2265,6 +2265,71 @@ class TestDialogRespond(unittest.TestCase):
         self.assertEqual(execute(script="1;").status_code, 200)
 
 
+    def test_button_that_opens_a_nested_dialog_answers_at_once(self):
+        """A button whose handler opens another modal (0d4): the response comes
+        while the nested dialog is open, and that one can be answered too."""
+        title = f"0d4-outer-{uuid.uuid4().hex[:8]}"
+        nested = f"0d4-nested-{uuid.uuid4().hex[:8]}"
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(), json={
+            "script": iife(f"""
+                var dlg = new DzBasicDialog();
+                dlg.caption = "{title}";
+                var open = new DzPushButton(dlg);
+                open.text = "Open";
+                dlg.addWidget(open);
+                var nestedResult = -1;
+                open.clicked.connect(function() {{
+                    nestedResult = MessageBox.information("nested", "{nested}", "Close");
+                }});
+                var outer = dlg.exec();
+                return {{outer: outer ? 1 : 0, nested: nestedResult}};
+            """),
+        }, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        request_id = r.json()["request_id"]
+        try:
+            snap, opened = poll_until(self._dialog, lambda d: d.get("title") == title,
+                                      timeout=15, interval=0.2)
+            self.assertTrue(opened, f"dialog never opened: {snap}")
+            self.assertIn("Open", snap["buttons"])
+            cancel = next(b for b in snap["buttons"] if b != "Open" and b not in ("Accept", "OK"))
+
+            started = time.monotonic()
+            first = self._respond({"button": "Open", "title": title})
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertLess(time.monotonic() - started, 5, "the click waited for the nested dialog")
+            body = first.json()
+            self.assertFalse(body["click_returned"], body)
+            self.assertEqual(body["modal"]["title"], nested, body)
+            self.assertEqual(self._dialog()["title"], nested)
+
+            second = self._respond({"button": "Close", "title": nested})
+            self.assertEqual(second.status_code, 200, second.text)
+            self.assertTrue(second.json()["click_returned"], second.text)
+            self.assertEqual(second.json()["modal"]["title"], title, second.text)
+
+            third = self._respond({"button": cancel, "title": title})
+            self.assertEqual(third.status_code, 200, third.text)
+            self.assertTrue(third.json()["click_returned"], third.text)
+            self.assertEqual(third.json()["modal"], {"active": False}, third.text)
+        finally:
+            for _ in range(3):
+                left = self._dialog()
+                if left.get("title") == nested:
+                    self._respond({"button": "Close", "title": nested})
+                elif left.get("title") == title:
+                    others = [b for b in left["buttons"] if b != "Open" and b not in ("Accept", "OK")]
+                    if not others:
+                        break
+                    self._respond({"button": others[0], "title": title})
+                else:
+                    break
+
+        self.assertEqual(poll_status(request_id).get("status"), "completed")
+        result = get_result(request_id).json()
+        self.assertEqual(result.get("result"), {"outer": 0, "nested": 0}, result)
+
+
 class TestDialogRules(unittest.TestCase):
     """GET/POST/DELETE /dialog/rules and auto-dismiss by rule (dhu.2).
 

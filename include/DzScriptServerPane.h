@@ -17,6 +17,7 @@
 #include <QtCore/qtimer.h>
 #include <QtCore/qmetatype.h>
 #include <QtCore/qpointer.h>
+#include <QtCore/qsemaphore.h>
 #if DAZ_SDK_MAJOR_VERSION >= 6
 // These widget classes moved from QtGui to QtWidgets in Qt5/6.
 #include <QtWidgets/qspinbox.h>
@@ -153,10 +154,33 @@ public slots:
 	// Scene I/O helpers — called on the main thread through callOnMainThread().
 	Q_INVOKABLE HttpResult handleSaveCopy(const QByteArray& jsonBody);
 
-	// POST /dialog/respond — main thread, run even while a server script is
-	// running (the script that opened the dialog is blocked inside it). Clicks
-	// one button on QApplication::activeModalWidget(); see DialogRespondHandler.
-	HttpResult handleDialogRespond(const QByteArray& jsonBody);
+	// POST /dialog/respond (0d4). The click runs in its own event-loop pass,
+	// not inside the HTTP call: a button whose handler opens another modal
+	// doesn't return until that one closes, and the request would wait for
+	// it. handleDialogRespond() validates and queues the click; the worker
+	// then waits on `done` until the handler has returned or is pumping a
+	// nested event loop (a nested modal), and answers with `result`.
+	// Created by the worker, shared with the main thread. (Outside the
+	// slots section: Qt4's moc refuses a struct there.)
+public:
+	struct DialogClick {
+		DialogClick() : queued(false), finished(0) {}
+		bool       queued;     // main thread sets before the HTTP call returns
+		QAtomicInt finished;   // 0 -> 1 once, by whoever sets result first
+		HttpResult result;     // set before done.release()
+		QSemaphore done;
+		// Main thread only:
+		QPointer<QWidget> dialog;
+		QString wanted, title, className;
+	};
+	typedef std::shared_ptr<DialogClick> DialogClickPtr;
+public slots:
+	// Main thread, run even while a server script is running (the script that
+	// opened the dialog is blocked inside it). Checks the request against
+	// QApplication::activeModalWidget() and queues runQueuedDialogClick().
+	// Returns an error (click->queued stays false), or the body to send if
+	// the click isn't confirmed in time; see DialogRespondHandler.
+	HttpResult handleDialogRespond(const QByteArray& jsonBody, const DialogClickPtr& click);
 	// POST /dialog/rules and DELETE /dialog/rules?title= (dhu.2). Main thread.
 	HttpResult handleDialogRuleAdd(const QByteArray& jsonBody);
 	HttpResult handleDialogRuleRemove(bool hasTitle, const QByteArray& titleUtf8);
@@ -267,6 +291,8 @@ public:
 
 private slots:
 	void runPendingAutoDismiss();   // dhu.2, queued by tryAutoDismiss()
+	void runQueuedDialogClick();    // 0d4, queued by handleDialogRespond()
+	void noteDialogClicksDispatched();   // 0d4, queued just before a click
 	// MAIN THREAD: samples DzProgress/DzBackgroundProgress into m_progressBusy.
 	void pollProgressBusy();
 	void onStartClicked();
@@ -391,6 +417,13 @@ private:
 		QString title, button, message, className;
 	};
 	PendingDismiss        m_pendingDismiss;   // set by tryAutoDismiss(), main thread
+	// /dialog/respond clicks (0d4), main thread: queued by handleDialogRespond()
+	// in order, one runQueuedDialogClick() each; and clicks whose handler is
+	// still on the stack (a nested modal may be open inside it).
+	QList<DialogClickPtr> m_queuedDialogClicks;
+	QList<DialogClickPtr> m_dialogClicksInFlight;
+	void finishDialogClick(const DialogClickPtr& click, const HttpResult& result);
+	HttpResult dialogClickResult(const DialogClickPtr& click, bool returned, bool sampled) const;
 	QList<QPointer<QWidget> > m_consideredModals;   // modals already offered to auto-dismiss (main thread)
 
 	QAtomicInt       m_nActiveRequests;  // Current concurrent requests (atomic: written from HTTP threads)

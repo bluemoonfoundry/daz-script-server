@@ -5,6 +5,7 @@
 #include "MainThreadCall.h"
 #include <QtCore/qmetaobject.h>
 #include <QtCore/qdatetime.h>
+#include <QtCore/qelapsedtimer.h>
 
 // ─── MiddlewareChain ──────────────────────────────────────────────────────────
 
@@ -496,9 +497,29 @@ void DialogRespondHandler::handle(HttpContext& ctx)
     // runsDuringScript=true: the modal's own event loop picks the call up even
     // though the script that opened the dialog is still on the stack.
     const QByteArray bodyBytes = stdToQBA(ctx.body);
-    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [bodyBytes](DzScriptServerPane* pane) {
-        return pane->handleDialogRespond(bodyBytes);
+    const DzScriptServerPane::DialogClickPtr click = std::make_shared<DzScriptServerPane::DialogClick>();
+    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [bodyBytes, click](DzScriptServerPane* pane) {
+        return pane->handleDialogRespond(bodyBytes, click);
     }, /*checkBusy=*/false, /*runsDuringScript=*/true);
+    // ctx now holds an error, or the fallback body for a queued click (0d4).
+    // queued was written before the main-thread call completed, so it is
+    // visible here.
+    if (!click->queued) return;
+
+    // Wait until the click has run and either returned or opened a nested
+    // modal (DzScriptServerPane::DialogClick). On timeout or a closed client
+    // the fallback body stands; the click still happens.
+    QElapsedTimer waited;
+    waited.start();
+    for (;;) {
+        if (click->done.tryAcquire(1, ServerConfig::MAIN_THREAD_POLL_SLICE_MS)) {
+            ctx.respond(click->result.first, click->result.second);
+            return;
+        }
+        if (waited.elapsed() >= ServerConfig::DIALOG_CLICK_CONFIRM_MS
+            || (ctx.isClientGone && ctx.isClientGone()))
+            return;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

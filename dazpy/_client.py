@@ -1020,13 +1020,18 @@ class DazClient(_BaseClient):
         click only if the open dialog still has that title, so a stale call
         can't answer a different prompt. Not safe to retry blindly: a retry
         may click the next dialog. Returns ``{"success": True, "clicked",
-        "title", "class_name"}``; the modal state is updated before it returns.
+        "title", "class_name", "click_returned", "modal"}``. It returns once
+        the button's handler has returned (``click_returned`` true) or has
+        opened a nested dialog (false; answer that one with another call).
+        ``modal`` is the modal state right after the click, as :meth:`dialog`
+        returns it, or None if the server couldn't confirm the click in 10 s.
+        Older servers omit both keys.
 
         Raises:
             ValueError: *button* is empty.
             ServerResponseError: HTTP 409 when nothing was clicked:
                 ``error_code`` ``NO_MODAL_DIALOG``, ``DIALOG_CHANGED`` (title
-                differs) or ``DIALOG_BUTTON_UNAVAILABLE`` (``detail`` lists the
+                differs, or the dialog closed before the click ran) or ``DIALOG_BUTTON_UNAVAILABLE`` (``detail`` lists the
                 buttons). HTTP 404 from a server without this route.
             AuthenticationError: On HTTP 401/403.
         """
