@@ -61,6 +61,17 @@ class TestDialogRulesStatic(unittest.TestCase):
         for label in PROTECTED_BUTTONS:
             self.assertIn(f'"{label}"', src, f"protected button {label!r} missing")
 
+    def test_auto_dismiss_only_on_new_modal(self):
+        """A dialog the click doesn't close must not be clicked on every poll
+        tick: tryAutoDismiss() runs only when sampleModal() first sees a modal."""
+        src = _read(os.path.join(SRC, "DzScriptServerPane.cpp"))
+        self.assertEqual(src.count("tryAutoDismiss(modal"), 1)
+        start = src.index("void DzScriptServerPane::sampleModal(")
+        body = src[start:src.index("\n}\n", start)]
+        branch_start = body.index("if (m_pActiveModal.data() != modal) {")
+        branch_end = body.index("\n\t\t}\n", branch_start)
+        self.assertIn("tryAutoDismiss(modal", body[branch_start:branch_end])
+
 
 if __name__ == "__main__":
     unittest.main()

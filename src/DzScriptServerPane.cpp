@@ -841,6 +841,37 @@ static QWidget* respondableModal()
 	return modal;
 }
 
+// The single visible, enabled button labelled `wanted` (same normalization as
+// the snapshot's buttons[]), or null with *why saying what's wrong. Hidden
+// buttons aren't offered in the snapshot, so they never match. Shared by
+// /dialog/respond and auto-dismiss rules.
+static QAbstractButton* findDialogButton(QWidget* modal, const QString& wanted, std::string* why)
+{
+	QList<QAbstractButton*> matches;
+	QStringList available;
+	const QList<QAbstractButton*> buttons = modal->findChildren<QAbstractButton*>();
+	for (int i = 0; i < buttons.size(); ++i) {
+		if (!buttons[i] || !buttons[i]->isVisibleTo(modal)) continue;
+		const QString label = normalizedButtonLabel(buttons[i]);
+		if (label.isEmpty()) continue;
+		if (!available.contains(label)) available << label;
+		if (label == wanted) matches << buttons[i];
+	}
+	if (matches.size() == 1 && matches[0]->isEnabled())
+		return matches[0];
+	if (why) {
+		if (matches.isEmpty())
+			*why = "no button labelled \"" + JsonStd::qstrToStd(wanted) + "\"";
+		else if (matches.size() > 1)
+			*why = std::to_string(matches.size()) + " buttons are labelled \""
+			     + JsonStd::qstrToStd(wanted) + "\"";
+		else
+			*why = "button \"" + JsonStd::qstrToStd(wanted) + "\" is disabled";
+		*why += "; buttons: " + JsonStd::qstrToStd(available.join(", "));
+	}
+	return nullptr;
+}
+
 HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody)
 {
 	QVariantMap body;
@@ -871,30 +902,10 @@ HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody)
 		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_CHANGED,
 			"open dialog is titled \"" + JsonStd::qstrToStd(title) + "\"")));
 
-	// Exact label match, same normalization as the snapshot's buttons[].
-	// Hidden buttons aren't offered in the snapshot, so they never match.
-	QList<QAbstractButton*> matches;
-	QStringList available;
-	const QList<QAbstractButton*> buttons = modal->findChildren<QAbstractButton*>();
-	for (int i = 0; i < buttons.size(); ++i) {
-		if (!buttons[i] || !buttons[i]->isVisibleTo(modal)) continue;
-		const QString label = normalizedButtonLabel(buttons[i]);
-		if (label.isEmpty()) continue;
-		if (!available.contains(label)) available << label;
-		if (label == wanted) matches << buttons[i];
-	}
-	if (matches.size() != 1 || !matches[0]->isEnabled()) {
-		std::string why;
-		if (matches.isEmpty())
-			why = "no button labelled \"" + JsonStd::qstrToStd(wanted) + "\"";
-		else if (matches.size() > 1)
-			why = std::to_string(matches.size()) + " buttons are labelled \""
-			    + JsonStd::qstrToStd(wanted) + "\"";
-		else
-			why = "button \"" + JsonStd::qstrToStd(wanted) + "\" is disabled";
-		why += "; buttons: " + JsonStd::qstrToStd(available.join(", "));
+	std::string why;
+	QAbstractButton* button = findDialogButton(modal, wanted, &why);
+	if (!button)
 		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_BUTTON_UNAVAILABLE, why)));
-	}
 
 	const QMetaObject* mo = modal->metaObject();
 	const QString className = QString::fromLatin1((mo && mo->className()) ? mo->className() : "");
@@ -908,7 +919,7 @@ HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody)
 
 	// Synchronous click: QDialog/QMessageBox record the result and quit their
 	// exec() loop, which returns once this call is back in that loop.
-	matches[0]->click();
+	button->click();
 
 	// Re-sample now instead of on the next poll tick: QDialog::done() has
 	// already hidden the dialog, so a client reading GET /dialog right after
@@ -1051,7 +1062,7 @@ std::string DzScriptServerPane::getHealthJson() const
 
 std::string DzScriptServerPane::getMetricsJson() const
 {
-	return m_metrics.toJson((int)m_nActiveRequests);
+	return m_metrics.toJson((int)m_nActiveRequests, m_dialogRules.autoDismissedCount());
 }
 
 // ─── Capabilities (GET /capabilities) ─────────────────────────────────────────
@@ -1131,6 +1142,70 @@ void DzScriptServerPane::pollProgressBusy()
 	sampleModal(nowMs, progress != ProgressIdle);
 }
 
+// Auto-dismiss by rule (dhu.2). Called on the main thread when sampleModal()
+// first sees `modal` (already past the progress-dialog exclusion). Clicks only
+// when a person has ticked the pane switch, the title equals a rule's title
+// exactly, the rule isn't protected, and exactly one visible enabled button
+// has the rule's label. Anything else leaves the dialog reported as blocking.
+void DzScriptServerPane::tryAutoDismiss(QWidget* modal, const ModalSnapshot& snap)
+{
+	if (!m_dialogRules.enabled()) return;
+	const QString title = modal->windowTitle().trimmed();
+	QString wanted;
+	if (!m_dialogRules.lookup(title, &wanted)) return;
+
+	const QString reason = DialogRules::protectedReason(title, wanted);
+	if (!reason.isEmpty()) {
+		appendLog(QString("[DIALOG] rule for \"%1\" not applied: protected (%2)").arg(title).arg(reason));
+		return;
+	}
+	std::string why;
+	if (!findDialogButton(modal, wanted, &why)) {
+		appendLog(QString("[DIALOG] rule for \"%1\" not applied: %2")
+			.arg(title).arg(QString::fromUtf8(why.c_str())));
+		return;
+	}
+
+	// Click from a fresh event-loop pass, not inside the sampler: the click
+	// runs the dialog owner's code and may delete the dialog. Re-verify then,
+	// since the dialog or its buttons may have changed in between.
+	// (Queued slot, not a QTimer functor: Qt4 has no functor singleShot.)
+	m_pendingDismiss.dialog = modal;
+	m_pendingDismiss.title = title;
+	m_pendingDismiss.button = wanted;
+	m_pendingDismiss.message = QString::fromUtf8(snap.message.c_str());
+	m_pendingDismiss.className = QString::fromUtf8(snap.className.c_str());
+	QMetaObject::invokeMethod(this, "runPendingAutoDismiss", Qt::QueuedConnection);
+}
+
+void DzScriptServerPane::runPendingAutoDismiss()
+{
+	const PendingDismiss p = m_pendingDismiss;
+	m_pendingDismiss = PendingDismiss();
+	if (!p.dialog || respondableModal() != p.dialog.data()
+	    || p.dialog->windowTitle().trimmed() != p.title || !m_dialogRules.enabled())
+		return;
+	QAbstractButton* button = findDialogButton(p.dialog.data(), p.button, nullptr);
+	if (!button) return;
+
+	// Audit before clicking, as /dialog/respond does: the click may delete
+	// the dialog and runs its owner's code.
+	const QString audit = QString("[DIALOG] auto-clicked \"%1\" on \"%2\" (%3) by rule")
+		.arg(p.button).arg(p.title).arg(p.className);
+	appendLog(audit);
+	dzApp->log(QString("DazScriptServer: ") + audit);
+	DialogAuditEntry entry;
+	entry.title = p.title;
+	entry.button = p.button;
+	entry.className = p.className;
+	entry.message = p.message;
+	entry.at = DialogRules::nowIsoUtc();
+	m_dialogRules.recordAutoClick(entry);
+
+	button->click();
+	sampleModal(steadyNowMs(), DzBackgroundProgress::isActive() || DzProgress::isActive());
+}
+
 void DzScriptServerPane::sampleModal(long long nowMs, bool progressActive)
 {
 	QWidget* modal = QApplication::activeModalWidget();
@@ -1147,6 +1222,9 @@ void DzScriptServerPane::sampleModal(long long nowMs, bool progressActive)
 				m_modalSnapshot = snap;
 			}
 			m_modalBlocked.store(true);
+			// Once per modal: a button that doesn't close its dialog is not
+			// clicked again on the next tick (dhu.2).
+			tryAutoDismiss(modal, snap);
 		}
 	} else if (m_pActiveModal || m_modalBlocked.load()) {
 		m_pActiveModal = nullptr;

@@ -209,6 +209,9 @@ public:
 
 		ModalSnapshot() : active(false), openedAtMs(0) {}
 	};
+	// MAIN THREAD. Auto-dismiss by rule for a newly seen modal (dhu.2); queues
+	// runPendingAutoDismiss() to do the click.
+	void tryAutoDismiss(QWidget* modal, const ModalSnapshot& snap);
 	bool          isModalBlocked() const { return m_modalBlocked.load(); }
 	ModalSnapshot modalSnapshot() const;
 	std::string   modalBlockedErrorJson() const;
@@ -259,6 +262,7 @@ public:
 	std::string                 listAsyncRequestsJson(const std::string& statusFilter);
 
 private slots:
+	void runPendingAutoDismiss();   // dhu.2, queued by tryAutoDismiss()
 	// MAIN THREAD: samples DzProgress/DzBackgroundProgress into m_progressBusy.
 	void pollProgressBusy();
 	void onStartClicked();
@@ -376,6 +380,11 @@ private:
 	ArtifactRoots         m_artifactRoots;   // GET /artifacts trust boundary
 	MetricsCollector      m_metrics;
 	DialogRules           m_dialogRules;   // dhu.2: auto-dismiss rules + switch
+	struct PendingDismiss {
+		QPointer<QWidget> dialog;
+		QString title, button, message, className;
+	};
+	PendingDismiss        m_pendingDismiss;   // set by tryAutoDismiss(), main thread
 
 	QAtomicInt       m_nActiveRequests;  // Current concurrent requests (atomic: written from HTTP threads)
 

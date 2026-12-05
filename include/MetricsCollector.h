@@ -26,7 +26,8 @@ public:
 
     // GET /metrics body. std::string only: called from httplib worker threads
     // (no QString temporaries freed across the Studio 4 CRT boundary).
-    std::string toJson(int activeRequests) const;
+    // dialogAutoDismissed: auto-clicks by dialog rule since plugin start (dhu.2; not persisted).
+    std::string toJson(int activeRequests, int dialogAutoDismissed) const;
 
     void saveToSettings();
     void loadFromSettings();

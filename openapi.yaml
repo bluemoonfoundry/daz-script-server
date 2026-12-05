@@ -2447,6 +2447,9 @@ components:
         success_rate_percent:
           type: number
           format: float
+        dialog_auto_dismissed:
+          type: integer
+          description: Dialogs clicked by an auto-dismiss rule since the plugin started (not persisted)
 
     CapabilitiesResponse:
       type: object
