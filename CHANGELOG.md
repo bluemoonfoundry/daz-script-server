@@ -171,6 +171,18 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- `/render`, `/render/batch` and `/render/animation` with `width`/`height`
+  rendered at the camera's own size when the camera has "Use Local
+  Dimensions" on: such a camera renders at its "Pixel Size" and ignores the
+  Render Settings image size (live, Studio 6.26: 694x800 asked, a 1042x1231
+  file written, and Render Settings still read back 694x800). The requested
+  size is now also written to the camera's Pixel Size for the render, with
+  "Constrain Proportions" off, and both are restored afterwards, also when the
+  render fails. Verified unstretched (a cube's projected extent matched the
+  prediction). The result says what was changed in `local_dimensions`
+  (`{camera, previous, applied}`, or null). dazpy's pre-render checks and
+  frustum cull now take the frame shape from such a camera's Pixel Size too.
+  (daz-mcp-server-dhu.35)
 - dazpy `sit_on()`: the prop's yaw came from its local Y rotation, so a
   chair or sofa unturned under a turned group (or one whose X/Z rotation
   turns its facing) was gridded along the wrong axes and the back direction

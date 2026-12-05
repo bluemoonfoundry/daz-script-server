@@ -77,6 +77,7 @@ class ScriptTests(unittest.TestCase):
         for rule in ("emissive", "instance_target", "instance_group"):
             self.assertIn(rule, s)
         self.assertIn("var wanted = null", gather_script(None))
+        self.assertIn("aspect: _camAspect(cam, ro.aspect)", s)  # local dimensions (dhu.35)
 
     def test_gather_script_maps_instance_boxes_from_their_target(self):
         # An instance's own box is a zero box at the origin (live, Studio 6).

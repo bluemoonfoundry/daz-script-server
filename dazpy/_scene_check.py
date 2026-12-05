@@ -230,17 +230,30 @@ def lighting_findings(engine: str | None, lights: Sequence[Mapping[str, Any]],
 
 _ENGINE_CLASSES = {"DzIrayRenderer": "iray", "DzFilamentRenderer": "filament"}
 
+# The aspect (width / height) a render from camera c has: a camera with "Use
+# Local Dimensions" on renders at its own "Pixel Size", not at the Render
+# Settings size (live, Studio 6.26; daz-mcp-server-dhu.35).
+CAMERA_ASPECT_JS = """var _camAspect = function(c, fallback) {
+    var ld = c.findProperty ? c.findProperty("Local Dimensions") : null;
+    var ps = ld && ld.getValue() ? c.findProperty("Pixel Size") : null;
+    var v = ps && ps.getInt2Value ? ps.getInt2Value() : null;
+    return v && v.x > 0 && v.y > 0 ? v.x / v.y : fallback;
+};
+"""
+
 
 def gather_script(cameras: Sequence[str | None]) -> str:
     """One script returning the data every check needs.
 
     *cameras*: labels to look up (``None`` = the active viewport camera). The
-    result: ``{"cameras": [{label, pos, rot, fov, headlamp} | {label, missing:
-    true}], "figures", "lights", "environment", "engine", "aspect"}``.
+    result: ``{"cameras": [{label, pos, rot, fov, headlamp, aspect} | {label,
+    missing: true}], "figures", "lights", "environment", "engine", "aspect"}``;
+    a camera's ``aspect`` is its own Pixel Size when it uses local dimensions,
+    else the render settings' ``aspect``.
     """
     labels = "[" + ", ".join("null" if c is None else ScriptBuilder.escape_string(c)
                              for c in cameras) + "]"
-    return ScriptBuilder.iife(f"""
+    return ScriptBuilder.iife(CAMERA_ASPECT_JS + f"""
 var mgr = App.getRenderMgr(), ro = mgr.getRenderOptions();
 var engine;
 if (ro.renderType === ro.ScreenShot) engine = "viewport";
@@ -283,7 +296,8 @@ for (var k = 0; k < wanted.length; k++) {{
     if (!c) {{ cams.push({{label: wanted[k] === null ? "(active viewport camera)" : wanted[k], missing: true}}); continue; }}
     var p = c.getWSPos(), q = c.getWSRot();
     cams.push({{label: c.getLabel(), pos: [p.x, p.y, p.z], rot: [q.x, q.y, q.z, q.w],
-               fov: c.getFieldOfView(), headlamp: c.shouldDoHeadLight(anyLit, true)}});
+               fov: c.getFieldOfView(), headlamp: c.shouldDoHeadLight(anyLit, true),
+               aspect: _camAspect(c, ro.aspect)}});
 }}
 return {{cameras: cams, figures: figures, lights: lights, environment: environment,
          engine: engine, aspect: ro.aspect}};
@@ -310,7 +324,7 @@ def findings_for_camera(data: Mapping[str, Any], cam: Mapping[str, Any], *,
         return [CheckFinding("error", "camera_not_found", cam["label"],
                              f"Camera {cam['label']!r} is not in the scene.",
                              camera=cam["label"], shot=shot)]
-    return framing_findings(cam, aspect or data["aspect"], data["figures"],
+    return framing_findings(cam, aspect or cam.get("aspect") or data["aspect"], data["figures"],
                             allow_crop=allow_crop, shot=shot)
 
 

@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING, Any
 from collections.abc import Iterable, Mapping, Sequence
 
 from ._recipe_json import to_jsonable
-from ._scene_check import frame_extent
+from ._scene_check import CAMERA_ASPECT_JS, frame_extent
 from ._script_builder import ScriptBuilder
 from .exceptions import DazError, NodeNotFoundError
 
@@ -115,12 +115,14 @@ def gather_script(camera: str | None) -> str:
     """One script returning the camera and every node a cull could hide.
 
     Result: ``{"camera": {label, pos, rot, fov} | {label, missing: true},
-    "aspect", "nodes": [{id, label, box, keep}]}``, where ``keep`` names the
+    "aspect", "nodes": [{id, label, box, keep}]}``. ``aspect`` is the
+    camera's own Pixel Size when it uses local dimensions, else the render
+    settings'. ``keep`` names the
     rule that keeps a node (``"emissive"``, ``"instance_target"``,
     ``"instance_group"``) or is null.
     """
     label = "null" if camera is None else ScriptBuilder.escape_string(camera)
-    return ScriptBuilder.iife(f"""
+    return ScriptBuilder.iife(CAMERA_ASPECT_JS + f"""
 var ro = App.getRenderMgr().getRenderOptions();
 var wanted = {label}, cam = null;
 if (wanted === null) {{
@@ -215,7 +217,7 @@ for (var j = 0; j < cand.length; j++) {{
     nodes.push({{id: c.elementID, label: c.getLabel(), keep: keep,
                 box: keep === "instance_group" ? [1, 1, 1, -1, -1, -1] : aabb(corners(c, 0))}});
 }}
-return {{camera: camera, aspect: ro.aspect, nodes: nodes}};
+return {{camera: camera, aspect: _camAspect(cam, ro.aspect), nodes: nodes}};
 """)
 
 

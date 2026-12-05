@@ -27,6 +27,43 @@ static const char* unbindRenderFinishedJs =
     "    if (_finishedBound && _finishedSig && typeof _finishedSig.disconnect === \"function\")\n"
     "      _finishedSig.disconnect(_onRenderFinished);\n";
 
+// A camera with "Use Local Dimensions" on renders at its own "Pixel Size" and
+// ignores opts.imageSize (live, Studio 6.26: width/height 694x800 wrote a
+// 1042x1231 file while Render Settings read back 694x800; dhu.35). So an
+// explicit width/height is also written to such a camera for the render, with
+// "Constrain Proportions" off so the size is taken as given, and both are put
+// back by _restoreLocalDims() in the render's finally block. The picture is not
+// stretched: live, a cube's projected extent matched the height-spanning FOV
+// prediction at the new size. Cameras without these properties (Studio 4, the
+// built-in viewport cameras) are left alone. Expects width/height in scope;
+// _overrideLocalDims returns null or what it changed.
+static const char* localDimsJs =
+    "  var _localDims = null;\n"
+    "  function _overrideLocalDims(cam) {\n"
+    "    if (!(width > 0 && height > 0) || !cam || !cam.findProperty) return null;\n"
+    "    var ld = cam.findProperty(\"Local Dimensions\");\n"
+    "    var ps = cam.findProperty(\"Pixel Size\");\n"
+    "    if (!ld || !ld.getValue() || !ps || !ps.getInt2Value || !ps.setInt2Value) return null;\n"
+    "    var cp = cam.findProperty(\"Constrain Proportions\");\n"
+    "    var prev = ps.getInt2Value();\n"
+    "    _localDims = {ps: ps, cp: cp, x: prev.x, y: prev.y, constrain: cp ? cp.getValue() : null};\n"
+    "    if (cp) cp.setValue(false);\n"
+    "    ps.setInt2Value(new DzInt2(width, height));\n"
+    "    return {camera: String(cam.getLabel()), previous: [prev.x, prev.y], applied: [width, height]};\n"
+    "  }\n"
+    "  function _restoreLocalDims() {\n"
+    "    if (!_localDims) return;\n"
+    "    _localDims.ps.setInt2Value(new DzInt2(_localDims.x, _localDims.y));\n"
+    "    if (_localDims.cp) _localDims.cp.setValue(_localDims.constrain);\n"
+    "    _localDims = null;\n"
+    "  }\n"
+    // The camera doRender() renders from: opts.camera, else the active viewport's.
+    "  function _renderCamera(opts) {\n"
+    "    if (opts.camera) return opts.camera;\n"
+    "    var vm = MainWindow.getViewportMgr(), av = vm ? vm.getActiveViewport() : null;\n"
+    "    return av ? av.get3DViewport().getCamera() : null;\n"
+    "  }\n";
+
 // Throws unless a render left a non-empty file at path. renderFinished(true)
 // also fires for a render that wrote nothing (alaz: viewport engine, path on
 // an unmapped drive), which used to report "completed" with 0 bytes.
@@ -328,13 +365,17 @@ QString buildRenderScript(
         "  var renderSucceeded = null;\n"
         "  function _onRenderFinished(succeeded) { renderSucceeded = succeeded; }\n";
     script += bindRenderFinishedJs("renderMgr");
+    script += localDimsJs;
     script +=
+        "  var localDims = null;\n"
         "  try {\n"
+        "    localDims = _overrideLocalDims(_renderCamera(opts));\n"
         "    renderMgr.doRender(opts);\n"
         "    if (!_finishedBound && renderSucceeded === null) renderSucceeded = true;\n"
         "  } finally {\n";
     script += unbindRenderFinishedJs;
     script +=
+        "    _restoreLocalDims();\n"
         "    if (_maxSamplesProp) {\n"
         "      _maxSamplesProp.setValue(_prevMaxSamples);\n"
         "      irayReadback.restored = Number(_maxSamplesProp.getValue()) === _prevMaxSamples;\n"
@@ -348,7 +389,7 @@ QString buildRenderScript(
         "  if (renderSucceeded === true) _requireRenderOutput(outputPath);\n"
         "  var canvasPaths = renderSucceeded === true ? _canvasOutputs(outputPath) : [];\n"
         "  return {success: renderSucceeded === true, output_path: outputPath, engine: engineReadback,"
-        " iray_samples: irayReadback, canvas_paths: canvasPaths};\n"
+        " iray_samples: irayReadback, canvas_paths: canvasPaths, local_dimensions: localDims};\n"
         "})();\n";
 
     return script;
@@ -487,8 +528,11 @@ QString buildAnimationRenderScript(
         "  function _onRenderFinished(succeeded) { frameSucceeded = succeeded; }\n";
     script += requireRenderOutputJs;
     script += bindRenderFinishedJs("renderMgr");
+    script += localDimsJs;
     script +=
+        "  var localDims = null;\n"
         "  try {\n"
+        "    localDims = _overrideLocalDims(_renderCamera(opts));\n"
         "    for (var f = startFrame; f <= endFrame; f++) {\n"
         "      Scene.setFrame(f);\n"
         "      var framePath = outputPattern.replace('{frame}', padFrame(f, framePadding));\n"
@@ -505,11 +549,13 @@ QString buildAnimationRenderScript(
     script += unbindRenderFinishedJs;
     // Restore the playhead here too when a frame throws (e.g. wrote no file).
     script +=
+        "    _restoreLocalDims();\n"
         "    Scene.setFrame(originalFrame);\n"
         "  }\n\n";
 
     script +=
-        "  return {success: allSucceeded, frame_count: outputPaths.length, output_paths: outputPaths, engine: engineReadback};\n"
+        "  return {success: allSucceeded, frame_count: outputPaths.length, output_paths: outputPaths, engine: engineReadback,"
+        " local_dimensions: localDims};\n"
         "})();\n";
 
     return script;
