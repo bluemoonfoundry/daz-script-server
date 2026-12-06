@@ -1958,11 +1958,12 @@ def _sit_on(
                                   forward=plan.forward))
                 for label, item in worn_vertices(scene, figure)]
         fit = merge_worn_fit(fit, figure, worn)
-    if fit.floor_gap is not None:
+    floor_gap = fit.floor_gap
+    if floor_gap is not None:
         fit = replace(fit, lowest_node=figure)
-        worn = worn_lowest_point(scene, figure)
-        if worn is not None and worn[0] - floor < fit.floor_gap:
-            fit = replace(fit, floor_gap=worn[0] - floor, lowest_node=worn[1])
+        lowest = worn_lowest_point(scene, figure)
+        if lowest is not None and floor is not None and lowest[0] - floor < floor_gap:
+            fit = replace(fit, floor_gap=lowest[0] - floor, lowest_node=lowest[1])
     return SitResult(figure=figure, prop=prop, surface=surface, plan=plan, fit=fit, plans=plans,
                      interaction=interaction, root_yaw=new_root, drape=drape)
 
