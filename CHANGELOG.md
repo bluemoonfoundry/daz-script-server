@@ -179,7 +179,30 @@ All notable changes to DazScript Server are documented here.
   `snap_direction` corrects. It is now within 1.3 degrees at any turn, the same
   as unturned. (daz-mcp-server-dhu.33)
 
+- `DazScene.get_dforce_settings()` and `DazScene.set_dforce_settings(settings)`:
+  read and change the dForce Simulation Settings pane (the active engine's
+  `DzDForceEngineSettings` property holder) by property name or label:
+  `"Frames To Simulate"`, `"Simulation Range"`, `"Start Bones From Memorized
+  Pose"`, `"Subframes"`, collision settings and the rest. Checkboxes take
+  bools, choices their item text (case ignored) or index, the range
+  `(start, end)` frames. Every entry is checked before any is written, so a
+  bad name or value raises `ValueError` and changes nothing.
+  `run_dforce_simulation(frames=...)` sets the frames to simulate:
+  `"current"`, `"timeline"` (the play range) or `(start, end)`.
+  (daz-mcp-server-e32)
+
 ### Fixed
+
+- `run_dforce_simulation(memorized_pose=...)` did nothing: it wrote
+  `getGlobalSimulationSettings()`, a copy rebuilt on every call, so two
+  simulations with `True` and `False` produced identical cloth. It now writes
+  the "Start Bones From Memorized Pose" property on the settings holder, which
+  the engine reads. The default is now `None`, which leaves the pane's setting
+  alone; before, the default `False` was silently ignored, so callers that
+  relied on the pane keep the same behaviour. The holder is a JavaScript-owned
+  object that a script GC would free (and the next
+  `getGlobalSimulationSettings()` then crashes Studio), so every script that
+  fetches it pins it in `globalThis.__dazSimSettingsPin`. (daz-mcp-server-e32)
 
 - `plan_sit()` / `sit_on()` no longer sink the upper thighs into the seat:
   the buttocks were set on the height map with the thighs left out (skin
