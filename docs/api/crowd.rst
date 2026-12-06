@@ -1,5 +1,8 @@
+Crowds
+======
+
 Crowd placement
-===============
+---------------
 
 Offline math for placing background figures: depth-of-field focus zones,
 seeded Poisson-disk scatter and camera-facing yaw. Nothing here talks to
@@ -23,4 +26,46 @@ DAZ Studio; it returns ground points ``(x, z)`` and yaw angles.
 the shot library's focus tools.
 
 .. automodule:: dazpy.crowd
+   :members:
+
+Impostors
+---------
+
+Billboard cards and Iray impostor bakes: :func:`~dazpy.impostor.bake_impostor`
+renders a node on a transparent background from one or more angles, and
+:func:`~dazpy.impostor.create_billboard` makes a one-face card (feet at its
+origin, facing +Z) with a native Iray Uber material showing a tile.
+
+.. code-block:: python
+
+   from dazpy import DazClient, impostor
+
+   client = DazClient()
+   bake = impostor.bake_impostor(client, "Extra 1", "C:/renders/impostors",
+                                 angles=4, make_cards=True)
+   print(bake.tiles)    # tile image path by angle
+
+.. automodule:: dazpy.impostor
+   :members:
+
+Instanced crowds
+----------------
+
+:func:`~dazpy.crowd_scene.build_instanced_crowd` places
+:class:`~dazpy.crowd_scene.CrowdMember` positions with one
+``DzInstanceGroupNode`` per distinct source (a baked card or a low-poly
+figure); :func:`~dazpy.crowd_scene.orient_crowd` turns cards and instances to
+face the camera around Y, and :func:`~dazpy.crowd_scene.remove_crowd` removes
+the crowd.
+
+.. code-block:: python
+
+   from dazpy import crowd_scene
+
+   members = [crowd_scene.CrowdMember(x, z) for x, z in blurred]
+   crowd_scene.build_instanced_crowd(client, ["Extra 1 card"], members,
+                                     label="Crowd", yaw_jitter_deg=10)
+   crowd_scene.orient_crowd(client, "Crowd", camera_xz=(0, 1000))
+
+.. automodule:: dazpy.crowd_scene
    :members:

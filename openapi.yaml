@@ -1217,7 +1217,7 @@ paths:
         - bearerToken: []
       responses:
         '200':
-          description: Current dialog, or `{"active": false}`
+          description: 'Current dialog, or `{"active": false}`'
           content:
             application/json:
               schema:
@@ -1512,11 +1512,12 @@ components:
           example: "C:/renders/out.png"
         width:
           type: integer
-          description: Render width in pixels
+          description: >-
+            Render width in pixels. A camera with "Use Local Dimensions" on is rendered at this size too: its "Pixel Size" is set for the render ("Constrain Proportions" off) and put back afterwards, and the job result reports it as `local_dimensions` (`camera`, `previous`, `applied`).
           example: 1920
         height:
           type: integer
-          description: Render height in pixels
+          description: Render height in pixels (see `width`)
           example: 1080
         camera:
           type: string
@@ -1573,7 +1574,8 @@ components:
         width:
           type: integer
           minimum: 1
-          description: Render width in pixels; must be given together with `height`
+          description: >-
+            Render width in pixels; must be given together with `height`. A camera with "Use Local Dimensions" on is rendered at this size too: its "Pixel Size" is set for the render ("Constrain Proportions" off) and put back afterwards, and the job result reports it as `local_dimensions` (`camera`, `previous`, `applied`).
           example: 1920
         height:
           type: integer
@@ -1807,9 +1809,12 @@ components:
       properties:
         width:
           type: integer
+          description: >-
+            Render width in pixels for every variant. A camera with "Use Local Dimensions" on is rendered at this size too: its "Pixel Size" is set for the render ("Constrain Proportions" off) and put back afterwards, and the job result reports it as `local_dimensions` (`camera`, `previous`, `applied`).
           example: 1920
         height:
           type: integer
+          description: Render height in pixels for every variant (see `width`)
           example: 1080
         camera:
           type: string

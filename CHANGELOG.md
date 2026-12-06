@@ -201,6 +201,19 @@ culling and seating; daz-ts 0.4.1 carries the Iray canvas crash fix.
   diagonal backrest and the back direction came out 5-40 degrees off, more than
   `snap_direction` corrects. It is now within 1.3 degrees at any turn, the same
   as unturned. (daz-mcp-server-dhu.33)
+  `sit_on()` plans in the posed body's frame: the facing comes from the hip
+  joints, not the root node (a pose can turn the hips 50 degrees from it), and
+  the root is turned by the difference (`SitResult.root_yaw`). Only skin at
+  most 2 cm in front of the pelvis counts as buttocks, so a perched pose's
+  sloping thighs no longer make the contact while the buttocks float.
+  (daz-mcp-server-dhu.38) `SeatSurface.obstacles` holds the prop parts rising
+  above the seat (arm rests, backrest); `fit_check()` counts figure vertices
+  inside them (`FitCheck.obstacle_vertices`) and fails past
+  `MAX_OBSTACLE_VERTICES`, so legs through a sofa arm no longer pass.
+  (daz-mcp-server-dhu.36) `fit_check(floor=)` reports `floor_gap`, and
+  `sit_on()` measures it against the prop's bottom, worn items included
+  (heels; `FitCheck.lowest_node`), as a warning in `SitResult.warnings`
+  rather than a failure. (daz-mcp-server-dhu.32)
 
 - `DazScene.get_dforce_settings()` and `DazScene.set_dforce_settings(settings)`:
   read and change the dForce Simulation Settings pane (the active engine's

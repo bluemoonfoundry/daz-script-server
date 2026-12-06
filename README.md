@@ -99,6 +99,7 @@ Categories: fundamentals, character, animation, rendering, geometry, export, ml_
 - [Cameras and Lights](#cameras-and-lights)
 - [Scene I/O and Timeline](#scene-io-and-timeline)
 - [Geometry](#geometry)
+- [Seating, Crowds and Render Culling](#seating-crowds-and-render-culling)
 - [Advanced: Batch, Undo, Async](#advanced-batch-undo-and-async)
 - [Error Handling](#error-handling)
 - [Testing dazpy](#testing-dazpy)
@@ -664,6 +665,48 @@ print(geo.material_group_names())
 
 ---
 
+### Seating, Crowds and Render Culling
+
+```python
+from dazpy import DazClient, DazScene, crowd, crowd_scene, impostor, seat
+from dazpy.math3 import Vec3
+
+client = DazClient()
+scene = DazScene(client)
+
+# Seat a figure that is already in a sitting pose: finds the seat surface from
+# the prop's geometry, turns and places the figure, then measures the fit.
+result = seat.sit_on(scene, "Genesis 9", "Sofa", include_clothing=True)
+print(result.fit.passed, result.fit.pelvis_gap, result.fit.penetration)
+# drape_dforce=True also drapes dForce clothing over the seat (animated lift).
+
+# Background crowd: bake a figure into a camera-facing card, scatter points in
+# the camera's blurred zone, and instance the card there.
+bake = impostor.bake_impostor(client, "Extra 1", "C:/renders/impostors", make_cards=True)
+card = next(iter(bake.cards.values())).label
+zones = crowd.focus_zones(Vec3(0, 160, 1000), Vec3(0, 160, 0),
+                          focal_length=85, f_stop=2.8, focal_distance=500)
+points = crowd.scatter(crowd.Region.box(-800, -2000, 800, 200), min_spacing=60, seed=7)
+_, blurred = zones.split(points)
+members = [crowd_scene.CrowdMember(x, z) for x, z in blurred]
+crowd_scene.build_instanced_crowd(client, [card], members, label="Crowd", yaw_jitter_deg=10)
+crowd_scene.orient_crowd(client, "Crowd", camera_xz=(0, 1000))   # again after moving the camera
+
+# Hide what the camera can't see for one render, then put it back.
+cull = scene.cull_offscreen("Camera 1", margin=0.2)
+try:
+    ...  # render
+finally:
+    scene.restore_culled(cull.token)
+
+# dForce Simulation Settings pane, by property name or label
+scene.set_dforce_settings({"Frames To Simulate": "Animated (Custom)", "Simulation Range": (0, 30)})
+print(scene.get_dforce_settings()["Subframes"])
+```
+
+The API reference covers `seat`, `crowd`, `crowd_scene` and `impostor` in
+full ([docs/api](docs/api/index.rst)).
+
 ### Advanced: Batch, Undo, and Async
 
 #### Undo Groups
@@ -1206,7 +1249,7 @@ curl -X POST http://127.0.0.1:18811/dialog/respond -H "X-API-Token: $TOKEN"     
   Progress dialogs aren't answered either (cancel a render with
   `POST /render/{id}/cancel`).
 
-dazpy: `client.dialog()`, `client.respond_to_dialog("No", title="Save Changes?")`,
+dazpy (needs plugin 2.20.0 or later): `client.dialog()`, `client.respond_to_dialog("No", title="Save Changes?")`,
 and a 423 raises `ModalBlockedError` with `.modal`, `.title` and `.buttons`.
 
 ---
@@ -1259,7 +1302,7 @@ curl -X DELETE "http://127.0.0.1:18811/dialog/rules?title=Joint%20Limits" -H "X-
   DS4 and DS6 keep separate lists; named instances share their version's
   list. Settings export/import leaves them out.
 
-dazpy: `client.dialog_rules()`, `client.add_dialog_rule("Joint Limits", "No")`,
+dazpy (needs plugin 2.20.0 or later): `client.dialog_rules()`, `client.add_dialog_rule("Joint Limits", "No")`,
 `client.remove_dialog_rule("Joint Limits")`.
 
 ---
@@ -1402,7 +1445,9 @@ observed. Property edits made by hand in the DAZ UI are not counted.
   "result": 42,
   "output": ["line 1", "line 2"],
   "error": null,
-  "request_id": "a3f2b891"
+  "request_id": "a3f2b891",
+  "queue_wait_ms": 3,
+  "exec_ms": 12
 }
 ```
 
@@ -1415,6 +1460,8 @@ observed. Property edits made by hand in the DAZ UI are not counted.
 | `output` | Lines printed via `print()` (max 10,000) |
 | `error` | Error message with line number, or `null` |
 | `request_id` | Unique 8-character ID for log correlation |
+| `queue_wait_ms` | Milliseconds from the request's arrival until Studio's main thread started the script (time spent waiting behind other work) |
+| `exec_ms` | Milliseconds the script ran. A large `queue_wait_ms` with a small `exec_ms` means contention, not a slow script |
 
 **Processing Order:**
 1. Concurrent limit check
@@ -1728,10 +1775,16 @@ with `phase: "done"`.
   "error": null,
   "request_id": "a3f2b891",
   "duration_ms": 45230,
+  "queue_wait_ms": 120,
+  "exec_ms": 45100,
   "completed_at": "2026-04-09T10:15:47",
   "status": "completed"
 }
 ```
+
+`queue_wait_ms` runs from the submit request's arrival until the job started
+and `exec_ms` is how long it ran (also on `/requests/{id}/status` once the job
+has started). A job cancelled while queued has neither.
 
 Completed, failed, and cancelled results also include `observation`. The log
 tail is capped at the newest 100 entries; `log_total` and `log_truncated` make
@@ -1838,6 +1891,11 @@ Lists the job's artifacts with file metadata read at request time:
   ]
 }
 ```
+
+A `/render` (or `/render/batch` variant) with Iray canvases on also lists each
+canvas EXR it wrote, `<dir>/<base>_canvases/<base>-<name>-<type>.exr`, with
+`kind` `canvas`, `label` the canvas type (such as `Depth` or `Normal`) and
+`metadata.canvas_name` its name.
 
 `available` is false (and `size` null) when the declared path is missing, is a
 directory, or is not absolute. `thumbnail_supported` says whether `?thumbnail`
