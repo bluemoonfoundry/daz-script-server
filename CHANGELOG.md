@@ -4,6 +4,13 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-12-05
+
+Plugin, dazpy and daz-ts release: plugin and dazpy 2.20.0, daz-ts 0.4.1. The
+plugin adds dialog recovery (`/dialog`, auto-dismiss rules), queue/exec
+timings and render canvas artifacts; dazpy adds crowds, impostors, frustum
+culling and seating; daz-ts 0.4.1 carries the Iray canvas crash fix.
+
 ### Added
 
 - `sit_on(..., drape_dforce=True)` and `seat.drape_seated(scene, figure,

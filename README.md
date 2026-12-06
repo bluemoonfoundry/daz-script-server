@@ -1,6 +1,6 @@
 # DazScript Server
 
-**Version 2.19.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
+**Version 2.20.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
 
 [![Docs](https://img.shields.io/badge/docs-dazpy%20SDK-blue)](https://bluemoonfoundry.github.io/daz-script-server/)
 [![HTTP API](https://img.shields.io/badge/docs-HTTP%20API%20reference-blue)](https://bluemoonfoundry.github.io/daz-script-server/api-reference/)
@@ -82,7 +82,7 @@ Categories: fundamentals, character, animation, rendering, geometry, export, ml_
 ### Getting Started
 - [Quick Start](#-quick-start)
 - [Why This Exists](#why-this-exists)
-- [What's New in v2.19.0](#whats-new-in-v2190)
+- [What's New in v2.20.0](#whats-new-in-v2200)
 - [Earlier Releases](#earlier-releases)
 - [Requirements](#requirements)
 - [Getting the Plugin](#getting-the-plugin)
@@ -160,57 +160,68 @@ DAZ Studio is powerful for 3D content creation, but automation is limited to man
 
 ---
 
-## What's New in v2.19.0
+## What's New in v2.20.0
 
-### ↩️ Undo you can inspect
+### 🗨️ Unstick a blocked Studio
 
-`DazScene.undo_status()` tells you what Edit > Undo and Edit > Redo would
-do, and how many steps each way are on the stack. `undo_last()` and
-`redo_last()` take a step count and return the captions they stepped over.
+`GET /dialog` reads the Qt dialog Studio is blocked on, and
+`POST /dialog/respond` clicks one of its buttons by exact label (pass `title`
+to refuse the click if a different dialog has opened). Auto-dismiss rules
+(`/dialog/rules`: an exact title plus one button) answer known prompts
+unattended, but only while a person ticks the pane's "Auto-dismiss known
+dialogs using rules" box; dialogs that can lose work are refused.
 
 ```python
-from dazpy import DazScene
+from dazpy import DazClient
 
-scene = DazScene()
-print(scene.undo_status())        # UndoStatus(can_undo=True, undo_caption='Set Pose', undo_steps=4, ...)
-print(scene.undo_last(steps=2))   # ['Set Pose', 'Add Camera']
+client = DazClient()
+d = client.dialog()                  # {'active': True, 'title': 'Joint Limits', 'buttons': ['Yes', 'No'], ...}
+if d["active"]:
+    client.respond_to_dialog("No", title=d["title"])
 ```
 
-daz-ts 0.4.0 has the same (`undoStatus()`, `undoLast(steps)`), and its
-`undoLast()`/`redoLast()` work again: they called `App.getUndoStack()`,
-which DazScript doesn't have. `UndoGroup` in both SDKs now really records
-one undo step.
+A 423 from any request now raises `ModalBlockedError` carrying the dialog's
+`title` and `buttons`.
 
-### 🧱 Studio stuck? Requests say why
+### 🪑 Sit a figure on a chair, sofa or bed
 
-While Studio shows a modal dialog, requests fail at once with 423
-`MODAL_BLOCKED`, naming the dialog, instead of waiting out the timeout.
-A script that has held the main thread for 10 s or more makes new sync
-requests fail with 503 `STUDIO_BUSY`. `/health` reports
-`main_thread_state` (`ready`, `busy`, `modal_blocked`) and
-`script_running_ms`.
+`dazpy.seat.sit_on(scene, figure, prop)` finds the seat surface from the
+prop's geometry (not its bounding box), picks a spot on sofas and benches,
+turns and places the figure in its posed body's frame, and measures the
+result: pelvis gap, penetration into the seat, arm rests and floor.
+`include_clothing=True` checks what the figure wears too, and
+`drape_dforce=True` drapes dForce clothing over the seat with an animated
+lift.
+
+### 👥 Crowds
+
+The `crowd`, `impostor` and `crowd_scene` modules place background crowds:
+focus zones from the camera's depth of field, billboard cards and Iray
+impostor bakes, and `DzInstanceGroupNode` instancing with
+`orient_crowd()` to turn cards toward the camera.
 
 ### Also in this release
 
-- **Geometry frames:** `POST /geometry/frames` takes channel overrides
-  (`channels` + `values`, one row per override set) and `"vertices": false`
-  for bone origins only. dazpy and daz-ts support both.
-- **Material maps:** `property_values()` reports texture maps on color and
-  numeric channels (`MaterialProperty.map`), and `copy_from()` copies them
-  as one undoable "Copy Material" step.
-- **Fixes:** `/scene/save-copy` no longer overwrites the scene's own file;
-  `/render` and `/render/batch` return 400 for an unknown camera instead of
-  rendering from the current one; `load_morph` no longer reports successful
-  reverse deformations as failures.
+- **Timings:** script and job results carry `queue_wait_ms` and `exec_ms`,
+  so a slow call reads as main-thread contention or script runtime.
+- **Render:** `DazScene.cull_offscreen()` hides what the camera can't see for
+  one render; `GET /artifacts/{id}` lists the Iray canvas EXRs a render
+  wrote; explicit `width`/`height` beat a camera's local dimensions.
+- **dForce:** `get_dforce_settings()` / `set_dforce_settings()`, and
+  `run_dforce_simulation(memorized_pose=...)` takes effect.
+- **Fixes:** Iray canvases no longer crash Studio 6 when the script engine's
+  garbage collector frees one (dazpy, daz-ts and the plugin's `/render` pin
+  them); `/dialog/respond` no longer hangs when the button opens another
+  dialog.
 
-Plugin and dazpy 2.19.0 release with daz-ts 0.4.0. Full list:
-[`CHANGELOG.md`](CHANGELOG.md#2190---2026-12-02).
+Plugin and dazpy 2.20.0 release with daz-ts 0.4.1. Full list:
+[`CHANGELOG.md`](CHANGELOG.md#2200---2026-12-05).
 
 ---
 
 ## Earlier Releases
 
-Notes for v2.18.0 (dForce simulations report success; no clear-simulation dialog) and earlier are in [`CHANGELOG.md`](CHANGELOG.md).
+Notes for v2.19.0 (inspectable undo; 423 `MODAL_BLOCKED` and `/health` main-thread state), v2.18.0 and earlier are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -1052,7 +1063,7 @@ All endpoints except `/status`, `/health`, and `/metrics` require authentication
 ```json
 {
   "status": "ok",
-  "version": "2.19.0",
+  "version": "2.20.0",
   "running": true,
   "auth_enabled": true,
   "active_requests": 0,
