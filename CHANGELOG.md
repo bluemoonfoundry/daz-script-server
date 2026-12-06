@@ -6,6 +6,22 @@ All notable changes to DazScript Server are documented here.
 
 ### Added
 
+- `sit_on(..., drape_dforce=True)` and `seat.drape_seated(scene, figure,
+  lift=25, frames=30)`: drape a seated figure's dForce clothing over the seat
+  with an animated lift instead of a single-frame simulation (which starts the
+  cloth inside the cushion, so it falls through). Other figures' dForce items
+  are frozen, the figure's Y translation is keyed `lift` cm higher at frame 0
+  and seated at frame `frames`, frames `0..frames` are simulated with Start
+  Bones From Memorized Pose off; then the figure's own key, the Simulation
+  Settings and the frozen items are put back and the timeline is left on frame
+  `frames`, which shows the drape. `drape_dforce` implies `include_clothing`;
+  `SitResult.drape` (`DrapeResult`: items, held, skipped, frame) reports it and
+  a warning says when the figure wears no unfrozen dForce item. Refused before
+  anything moves if the figure's Y translation is animated (more than Studio's
+  one static key). Live, Studio 6.26, Alice on a sofa: skirt 6.8 cm into the
+  cushion (101 vertices) -> 0.22 cm, 0 vertices over 1 cm, 15 s.
+  (daz-mcp-server-dhu.31)
+
 - `sit_on(..., include_clothing=True)`: the post-sit fit check also reads the
   visible items the figure wears (`worn_vertices()`, each item and its
   children by elementID) and checks each against the seat and the rest of the

@@ -986,5 +986,204 @@ class ThicknessTests(unittest.TestCase):
         self.assertFalse(fit_check(verts, (0.0, 55.0, 0.0), surface, depth=12.0).passed)
 
 
+class _DrapeClient:
+    """Answers the drape scan, records every other script."""
+
+    def __init__(self, scan):
+        self.scan = scan
+        self.scripts = []
+
+    def execute(self, script):
+        from types import SimpleNamespace
+        self.scripts.append(script)
+        if "y_keys" in script:  # the scan
+            return SimpleNamespace(value=dict(self.scan) if self.scan is not None else None)
+        return SimpleNamespace(value=True)
+
+
+class _DrapeScene:
+    def __init__(self, own=(), others=(), y=-14.0, y_keys=((0, -14.0),), fail=False):
+        from dazpy._node import NodeIdentifier
+        self._client = _DrapeClient({"own": list(own), "others": list(others), "y": y,
+                                     "y_keys": [list(k) for k in y_keys]})
+        self.identifier = NodeIdentifier("Alice", "label")
+        self.settings = {"Frames To Simulate": "Current Frame", "Simulation Range": [1, 30],
+                         "Start Bones From Memorized Pose": True, "Subframes": 8}
+        self.events = []
+        self.fail = fail
+        self.frame_set = None
+
+    def resolve_node(self, ref):
+        from types import SimpleNamespace
+        return SimpleNamespace(_identifier=self.identifier)
+
+    def get_dforce_settings(self):
+        return dict(self.settings)
+
+    def set_dforce_settings(self, settings):
+        self.events.append(("settings", dict(settings)))
+        self.settings.update(settings)
+        return dict(self.settings)
+
+    def run_dforce_simulation(self, **kwargs):
+        self.events.append(("simulate", kwargs))
+        if self.fail:
+            from dazpy.exceptions import ScriptRuntimeError
+            raise ScriptRuntimeError("dForce simulation failed: boom")
+
+    def set_frame(self, frame):
+        self.frame_set = frame
+
+
+def _item(label, id_, frozen=False):
+    return {"id": id_, "label": label, "frozen": frozen}
+
+
+class DrapeSeatedTests(unittest.TestCase):
+    def drape(self, scene, **kwargs):
+        from dazpy.seat import drape_seated
+        return drape_seated(scene, "Alice", **kwargs)
+
+    def scripts(self, scene, marker):
+        return [s for s in scene._client.scripts if marker in s]
+
+    def test_lifts_simulates_the_range_and_puts_everything_back(self):
+        scene = _DrapeScene(own=[_item("Skirt", 11)], others=[_item("Pants", 21), _item("Baked", 22, frozen=True)])
+        result = self.drape(scene, lift=25.0, frames=30)
+        self.assertEqual(result.items, ["Skirt"])
+        self.assertEqual(result.held, ["Pants"])  # already frozen items are left alone
+        self.assertEqual(result.frame, 30)
+        self.assertEqual(scene.frame_set, 30)
+        sim = [e for e in scene.events if e[0] == "simulate"]
+        self.assertEqual(sim[0][1]["memorized_pose"], False)
+        self.assertEqual(sim[0][1]["frames"], (0, 30))
+        keys = self.scripts(scene, "y.setValue(0 * st")[0]
+        self.assertIn("y.setValue(0 * st, 11.0)", keys)  # -14 + 25
+        self.assertIn("y.setValue(30 * st, -14.0)", keys)
+        self.assertIn("y.deleteAllKeys()", keys)  # the static key goes, so it cannot bend the lift
+        unkey = self.scripts(scene, "keys.length")[0]
+        self.assertIn("keys = [[0.0, -14.0]]", unkey)  # and comes back
+        freeze, release = self.scripts(scene, "Freeze Simulation")[1:]  # [0] is the scan
+        self.assertIn("var ids = [21]", freeze)
+        self.assertIn("p.setValue(true)", freeze)
+        self.assertIn("var ids = [21]", release)
+        self.assertIn("p.setValue(false)", release)
+        # Only the three settings it changed are put back, to their old values.
+        self.assertEqual(scene.events[-1], ("settings", {"Frames To Simulate": "Current Frame",
+                                                         "Simulation Range": [1, 30],
+                                                         "Start Bones From Memorized Pose": True}))
+        self.assertTrue(result.to_dict()["simulated"])
+        self.assertIsNone(result.warning())
+
+    def test_order_is_freeze_key_simulate_unkey_release(self):
+        scene = _DrapeScene(own=[_item("Skirt", 11)], others=[_item("Pants", 21)])
+        self.drape(scene)
+        order = [("freeze" if "p.setValue(true)" in s else "release" if "p.setValue(false)" in s
+                  else "key" if "y.setValue(0 * st" in s else "unkey" if "keys.length" in s else "scan")
+                 for s in scene._client.scripts]
+        self.assertEqual(order, ["scan", "freeze", "key", "unkey", "release"])
+
+    def test_nothing_to_drape_changes_nothing(self):
+        scene = _DrapeScene(own=[_item("Skirt", 11, frozen=True)], others=[_item("Pants", 21)])
+        result = self.drape(scene)
+        self.assertEqual(result.items, [])
+        self.assertEqual(result.skipped, ["Skirt"])
+        self.assertIsNone(result.frame)
+        self.assertEqual(scene.events, [])
+        self.assertEqual(len(scene._client.scripts), 1)  # the scan only
+        self.assertIsNone(scene.frame_set)
+        self.assertIn("frozen", result.warning())
+
+    def test_animated_figure_is_refused_before_anything_changes(self):
+        scene = _DrapeScene(own=[_item("Skirt", 11)], y_keys=((0, -14.0), (160, -10.0)))
+        with self.assertRaises(ValueError):
+            self.drape(scene)
+        self.assertEqual(scene.events, [])
+        self.assertEqual(len(scene._client.scripts), 1)
+
+    def test_one_static_key_is_not_animation(self):
+        scene = _DrapeScene(own=[_item("Skirt", 11)], y_keys=((4800, -14.0),))
+        self.assertEqual(self.drape(scene).items, ["Skirt"])
+        self.assertIn("keys = [[4800.0, -14.0]]", self.scripts(scene, "keys.length")[0])
+
+    def test_failed_simulation_still_restores(self):
+        from dazpy.exceptions import ScriptRuntimeError
+        scene = _DrapeScene(own=[_item("Skirt", 11)], others=[_item("Pants", 21)], fail=True)
+        with self.assertRaises(ScriptRuntimeError):
+            self.drape(scene)
+        self.assertTrue(self.scripts(scene, "keys.length"))
+        self.assertTrue(self.scripts(scene, "p.setValue(false)"))
+        self.assertEqual(scene.events[-1][0], "settings")
+        self.assertIsNone(scene.frame_set)
+
+    def test_bad_arguments(self):
+        for kwargs in ({"lift": 0}, {"lift": -3.0}, {"lift": float("nan")}, {"lift": True},
+                       {"frames": 0}, {"frames": 2.5}, {"frames": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.drape(_DrapeScene(own=[_item("Skirt", 11)]), **kwargs)
+
+
+class SitOnDrapeTests(unittest.TestCase):
+    def sit(self, scene, scan, drape_result=None, **kwargs):
+        import dazpy.seat as seat_mod
+        from dazpy.seat import DrapeResult
+        calls = []
+
+        def drape_seated(_scene, figure, *, lift, frames):
+            calls.append((scene.recipes[:], lift, frames))
+            return drape_result or DrapeResult(figure=figure, items=["Skirt"], frame=frames,
+                                               lift=lift, frames=frames)
+
+        original = seat_mod.drape_seated, seat_mod._drape_scan
+        seat_mod.drape_seated = drape_seated
+        seat_mod._drape_scan = lambda _scene, _figure: scan
+        try:
+            return SitOnTests().sit(chair(seat=45), scene, **kwargs), calls
+        finally:
+            seat_mod.drape_seated, seat_mod._drape_scan = original
+
+    def test_drape_runs_after_seating_and_checks_the_clothing(self):
+        scene = _FakeScene()
+        result, calls = self.sit(scene, {"own": [_item("Skirt", 11)], "y_keys": [[0, 0.0]]},
+                                 clothes={"Skirt": []}, drape_dforce=True, drape_lift=20.0, drape_frames=24)
+        self.assertEqual(len(calls), 1)
+        recipes_then, lift, frames = calls[0]
+        self.assertEqual(len(recipes_then), 1)  # the sit recipe was applied first
+        self.assertEqual((lift, frames), (20.0, 24))
+        self.assertEqual(scene.worn_reads, 1)  # drape implies include_clothing
+        self.assertTrue(result.fit.clothing_checked)
+        self.assertEqual(result.drape.items, ["Skirt"])
+        self.assertEqual(result.to_dict()["drape"]["frame"], 24)
+
+    def test_no_drape_by_default(self):
+        scene = _FakeScene()
+        result, calls = self.sit(scene, None)
+        self.assertEqual(calls, [])
+        self.assertIsNone(result.drape)
+        self.assertIsNone(result.to_dict()["drape"])
+
+    def test_nothing_to_drape_is_a_warning(self):
+        from dazpy.seat import DrapeResult
+        scene = _FakeScene()
+        result, _ = self.sit(scene, {"own": [], "y_keys": []}, drape_result=DrapeResult(figure="G9", items=[]),
+                             drape_dforce=True)
+        self.assertTrue(any("drape_dforce" in w for w in result.warnings))
+        self.assertTrue(result.passed)
+
+    def test_animated_figure_is_refused_before_it_moves(self):
+        scene = _FakeScene()
+        with self.assertRaises(ValueError):
+            self.sit(scene, {"own": [_item("Skirt", 11)], "y_keys": [[0, 0.0], [10, 1.0], [20, 2.0]]},
+                     drape_dforce=True)
+        self.assertEqual(scene.recipes, [])
+        self.assertEqual(scene.skeleton.rotations, [])
+
+    def test_bad_drape_arguments_are_refused_before_it_moves(self):
+        scene = _FakeScene()
+        with self.assertRaises(ValueError):
+            self.sit(scene, {"own": [], "y_keys": []}, drape_dforce=True, drape_frames=0)
+        self.assertEqual(scene.recipes, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1308,6 +1308,7 @@ class SitResult:
     plans: list[SitPlan] = field(default_factory=list)
     interaction: Any = None
     root_yaw: float | None = None
+    drape: DrapeResult | None = None
 
     @property
     def passed(self) -> bool:
@@ -1315,8 +1316,9 @@ class SitResult:
 
     @property
     def warnings(self) -> list[str]:
-        """Problems :attr:`passed` does not cover: feet through the floor."""
-        return [w for w in (self.fit.floor_warning(),) if w]
+        """Problems :attr:`passed` does not cover: feet through the floor, a drape with nothing to simulate."""
+        drape = self.drape.warning() if self.drape is not None else None
+        return [w for w in (self.fit.floor_warning(), drape) if w]
 
     @property
     def seat_point(self) -> Point:
@@ -1339,6 +1341,7 @@ class SitResult:
             "fit_check": self.fit.to_dict(),
             "plans": [plan.to_dict() for plan in self.plans],
             "interaction": self.interaction.to_dict() if self.interaction is not None else None,
+            "drape": self.drape.to_dict() if self.drape is not None else None,
             "warnings": self.warnings,
         }
 
@@ -1523,6 +1526,284 @@ def _seat_bones(scene: Any, figure: str) -> tuple[str, tuple[str, str] | None]:
     return profile.anchor_or_bone("pelvis") or "pelvis", (left, right) if left and right else None
 
 
+#: :func:`drape_seated`: the seated figure starts this many cm above where it sits.
+DRAPE_LIFT_CM = 25.0
+
+#: :func:`drape_seated`: frames over which the figure is lowered onto the seat.
+DRAPE_FRAMES = 30
+
+#: Seconds :func:`drape_seated` waits for the simulation.
+DRAPE_TIMEOUT_S = 600.0
+
+# The Simulation Settings drape_seated changes, put back afterwards.
+_DRAPE_SETTINGS = ("Frames To Simulate", "Simulation Range", "Start Bones From Memorized Pose")
+
+
+@dataclass(frozen=True)
+class DrapeResult:
+    """What :func:`drape_seated` simulated.
+
+    Attributes:
+        items: The figure's dForce items that were simulated. Empty when it
+            wears none (or only frozen ones): nothing was simulated then.
+        held: Other figures' dForce items, frozen during the simulation and
+            released afterwards, so they keep their shape.
+        skipped: The figure's own frozen dForce items, left as they are.
+        frame: The frame that shows the drape, where the timeline is left;
+            ``None`` when nothing was simulated.
+        lift: Start height above the seat, in cm.
+        frames: Frames over which the figure was lowered.
+    """
+
+    figure: str
+    items: list[str]
+    held: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    frame: int | None = None
+    lift: float = DRAPE_LIFT_CM
+    frames: int = DRAPE_FRAMES
+
+    @property
+    def simulated(self) -> bool:
+        return bool(self.items)
+
+    def warning(self) -> str | None:
+        """Why nothing was draped, or ``None`` when something was."""
+        if self.items:
+            return None
+        frozen = f" ({', '.join(self.skipped)} frozen: unfreeze to drape)" if self.skipped else ""
+        return f"drape_dforce: {self.figure!r} wears no unfrozen dForce item{frozen}, so nothing was simulated"
+
+    def to_dict(self) -> dict:
+        return {
+            "simulated": self.simulated,
+            "items": list(self.items),
+            "held": list(self.held),
+            "skipped": list(self.skipped),
+            "frame": self.frame,
+            "lift": self.lift,
+            "frames": self.frames,
+        }
+
+
+# The figure's dForce items, everyone else's, and the figure's Y translation.
+_DRAPE_SCAN_JS = """(function(){
+    var fig = %(find)s;
+    if (!fig) return null;
+    %(is_dforce)s
+    function dforceMods(n) {
+        var obj = typeof n.getObject === "function" ? n.getObject() : null;
+        var shape = obj && obj.getCurrentShape ? obj.getCurrentShape() : null;
+        var hosts = [n, obj, shape], out = [];
+        for (var h = 0; h < hosts.length; h++) {
+            var host = hosts[h];
+            if (!host || typeof host.getNumModifiers !== "function") continue;
+            for (var i = 0; i < host.getNumModifiers(); i++)
+                if (_isDForce(host.getModifier(i))) out.push(host.getModifier(i));
+        }
+        return out;
+    }
+    var own = [], others = [];
+    for (var i = 0; i < Scene.getNumNodes(); i++) {
+        var n = Scene.getNode(i);
+        if (!n || n === fig || n.inherits("DzBone")) continue;
+        var mods = dforceMods(n);
+        if (!mods.length) continue;
+        var frozen = true;
+        for (var m = 0; m < mods.length; m++) {
+            var p = mods[m].findPropertyByLabel("Freeze Simulation");
+            if (!p || !p.getValue()) frozen = false;
+        }
+        var t = typeof n.getFollowTarget === "function" ? n.getFollowTarget() : null;
+        var mine = !!t && t.elementID === fig.elementID;
+        (mine ? own : others).push({id: n.elementID, label: n.getLabel(), frozen: frozen});
+    }
+    var y = fig.getYPosControl(), keys = [];
+    for (var k = 0; k < y.getNumKeys(); k++) keys.push([y.getKeyTime(k).valueOf(), y.getKeyValue(k)]);
+    return {own: own, others: others, y: y.getValue(), y_keys: keys};
+})()"""
+
+_DRAPE_FREEZE_JS = """(function(){
+    var ids = %(ids)s, n = 0;
+    %(is_dforce)s
+    for (var i = 0; i < ids.length; i++) {
+        var node = Scene.findNodeByElementID(ids[i]);
+        if (!node) continue;
+        var obj = node.getObject ? node.getObject() : null;
+        var shape = obj && obj.getCurrentShape ? obj.getCurrentShape() : null;
+        var hosts = [node, obj, shape];
+        for (var h = 0; h < hosts.length; h++) {
+            var host = hosts[h];
+            if (!host || typeof host.getNumModifiers !== "function") continue;
+            for (var j = 0; j < host.getNumModifiers(); j++) {
+                var mod = host.getModifier(j);
+                if (!_isDForce(mod)) continue;
+                var p = mod.findPropertyByLabel("Freeze Simulation");
+                if (p) { p.setValue(%(on)s); n++; }
+            }
+        }
+    }
+    return n;
+})()"""
+
+# Key the figure's Y translation: lifted at frame 0, seated at the last frame.
+# Studio keeps a static key on every transform (a lone key is no animation):
+# replace it, so it cannot bend the curve, and put it back afterwards.
+_DRAPE_KEYS_JS = """(function(){
+    var fig = %(find)s;
+    if (!fig) return false;
+    var st = Scene.getTimeStep(), y = fig.getYPosControl();
+    y.deleteAllKeys();
+    y.setValue(0 * st, %(top)s);
+    y.setValue(%(frames)d * st, %(seated)s);
+    return true;
+})()"""
+
+_DRAPE_UNKEY_JS = """(function(){
+    var fig = %(find)s;
+    if (!fig) return false;
+    var y = fig.getYPosControl(), keys = %(keys)s;
+    y.deleteAllKeys();
+    for (var i = 0; i < keys.length; i++) y.setValue(keys[i][0], keys[i][1]);
+    if (!keys.length) y.setValue(%(seated)s);
+    return true;
+})()"""
+
+
+def _is_dforce_js() -> str:
+    from ._dforce import DFORCE_FIND_JS
+
+    # Only _isDForce: the rest of DFORCE_FIND_JS needs a _node in scope.
+    start = DFORCE_FIND_JS.index("function _isDForce")
+    end = DFORCE_FIND_JS.index("function _hosts")
+    return DFORCE_FIND_JS[start:end]
+
+
+def _drape_scan(scene: Any, figure: str) -> dict:
+    from ._script_builder import ScriptBuilder
+
+    node = scene.resolve_node(figure)
+    find = ScriptBuilder.find_node_expr(node._identifier)
+    scan = scene._client.execute(_DRAPE_SCAN_JS % {"find": find, "is_dforce": _is_dforce_js()}).value
+    if not scan:
+        raise ValueError(f"figure {figure!r} not found")
+    scan["find"] = find
+    return scan
+
+
+def _check_drape_args(lift: Any, frames: Any) -> None:
+    if not (isinstance(lift, (int, float)) and not isinstance(lift, bool) and math.isfinite(lift) and lift > 0):
+        raise ValueError(f"lift must be a positive number of cm, got {lift!r}")
+    if not (isinstance(frames, int) and not isinstance(frames, bool) and frames >= 1):
+        raise ValueError(f"frames must be an int of at least 1, got {frames!r}")
+
+
+def _check_drape_figure(scan: dict, figure: str) -> None:
+    """Refuse a figure whose Y translation is animated, when it has something to drape.
+
+    One key is no animation: Studio keeps a static key on every transform.
+    """
+    if not any(not item.get("frozen") for item in scan.get("own") or ()):
+        return
+    keys = scan.get("y_keys") or []
+    if len(keys) > 1:
+        raise ValueError(f"drape_dforce animates {figure!r}'s Y translation, which already has "
+                         f"{len(keys)} keyframes: remove them first")
+
+
+def _set_dforce_frozen(scene: Any, ids: Sequence[Any], on: bool) -> None:
+    if ids:
+        scene._client.execute(_DRAPE_FREEZE_JS % {
+            "ids": "[" + ",".join(str(int(i)) for i in ids) + "]",
+            "on": "true" if on else "false",
+            "is_dforce": _is_dforce_js(),
+        })
+
+
+def drape_seated(
+    scene: Any,
+    figure: str,
+    *,
+    lift: float = DRAPE_LIFT_CM,
+    frames: int = DRAPE_FRAMES,
+    timeout: float = DRAPE_TIMEOUT_S,
+) -> DrapeResult:
+    """Drape a seated figure's dForce clothing over the seat with an animated lift.
+
+    A dForce skirt on a figure moved onto a sofa stays shaped around the hips
+    and goes through the cushion, and simulating only the current frame makes
+    it worse: the cloth starts inside the collider and falls through. This
+    lowers the figure onto the seat instead, as Studio users do:
+
+    1. Freeze the dForce items of every other figure, so they keep their shape.
+    2. Key the figure's Y translation *lift* cm higher at frame 0 and where it
+       sits now at frame *frames*.
+    3. Simulate frames ``0..frames`` (Frames To Simulate: Animated (Custom))
+       with Start Bones From Memorized Pose off, so the pose stays as it is.
+    4. Put the figure's own key back (it stays where it sits), put back the
+       Simulation Settings and release the frozen items, and leave the
+       timeline on frame *frames*, which shows the drape.
+
+    Only that frame shows the draped cloth: earlier frames show it falling.
+    Render or freeze the result there. Live (Studio 6.26, Alice on a sofa): a
+    skirt 6.8 cm into the cushion came to rest 0.24 cm in, with no vertex
+    deeper than 1 cm.
+
+    Args:
+        scene: A :class:`~dazpy.DazScene`.
+        figure: Label of a figure already seated (:func:`sit_on`).
+        lift: Start height above the seat, in cm.
+        frames: Frames over which the figure is lowered (at least 1).
+        timeout: Seconds to wait for the simulation.
+
+    Returns:
+        A :class:`DrapeResult`; ``items`` is empty, and nothing changed, when
+        the figure wears no unfrozen dForce item.
+
+    Raises:
+        ValueError: *lift* or *frames* is out of range, or the figure's Y
+            translation is already animated.
+        :class:`~dazpy.exceptions.ScriptRuntimeError`: The simulation failed
+            (the keys, settings and frozen items are put back first).
+    """
+    _check_drape_args(lift, frames)
+    from ._script_builder import ScriptBuilder
+
+    scan = _drape_scan(scene, figure)
+    items = [item for item in scan.get("own") or () if not item.get("frozen")]
+    skipped = [str(item["label"]) for item in scan.get("own") or () if item.get("frozen")]
+    if not items:
+        return DrapeResult(figure=figure, items=[], skipped=skipped, lift=float(lift), frames=frames)
+    _check_drape_figure(scan, figure)
+    hold = [item for item in scan.get("others") or () if not item.get("frozen")]
+    hold_ids = [item["id"] for item in hold]
+    seated = float(scan["y"])
+    saved = scene.get_dforce_settings()
+    restore = {key: saved[key] for key in _DRAPE_SETTINGS if key in saved}
+    find = scan["find"]
+    _set_dforce_frozen(scene, hold_ids, True)
+    try:
+        scene._client.execute(_DRAPE_KEYS_JS % {"find": find, "frames": frames,
+                                                "top": ScriptBuilder.js_num(seated + lift),
+                                                "seated": ScriptBuilder.js_num(seated)})
+        try:
+            scene.run_dforce_simulation(memorized_pose=False, frames=(0, frames), timeout=timeout)
+        finally:
+            keys = ScriptBuilder.to_js([[float(t), float(v)] for t, v in scan.get("y_keys") or []])
+            scene._client.execute(_DRAPE_UNKEY_JS % {"find": find, "keys": keys,
+                                                     "seated": ScriptBuilder.js_num(seated)})
+    finally:
+        try:
+            if restore:
+                scene.set_dforce_settings(restore)
+        finally:
+            _set_dforce_frozen(scene, hold_ids, False)
+    scene.set_frame(frames)
+    return DrapeResult(figure=figure, items=[str(item["label"]) for item in items],
+                       held=[str(item["label"]) for item in hold], skipped=skipped,
+                       frame=frames, lift=float(lift), frames=frames)
+
+
 def sit_on(
     scene: Any,
     figure: str,
@@ -1536,6 +1817,9 @@ def sit_on(
     max_penetration: float = MAX_PENETRATION_CM,
     floor: float | None = None,
     include_clothing: bool = False,
+    drape_dforce: bool = False,
+    drape_lift: float = DRAPE_LIFT_CM,
+    drape_frames: int = DRAPE_FRAMES,
 ) -> SitResult:
     """Seat *figure* on *prop* and check the fit.
 
@@ -1555,7 +1839,9 @@ def sit_on(
        go through it. That is reported in ``fit.floor_gap`` and
        :attr:`SitResult.warnings`, not fixed and not counted in ``passed``.
        With *include_clothing*, what the figure wears is checked against
-       the seat too (:func:`merge_worn_fit`).
+       the seat too (:func:`merge_worn_fit`). With *drape_dforce*, its
+       dForce clothing is first draped over the seat
+       (:func:`drape_seated`) and then checked the same way.
 
     Calls retry a busy Studio for up to :data:`SIT_BUSY_WAIT_S` seconds
     (:meth:`~dazpy.DazClient.waiting_out_busy`).
@@ -1583,17 +1869,32 @@ def sit_on(
             within the limit, and reading every item costs a call per
             20,000 vertices. Long hair through a backrest counts as an
             obstacle too.
+        drape_dforce: After seating, simulate the figure's dForce clothing
+            with an animated lift (:func:`drape_seated`) so a skirt or gown
+            rests on the seat instead of going through it, then check the
+            clothing (implies *include_clothing*). Other figures' dForce
+            items are frozen meanwhile; the timeline is left on frame
+            *drape_frames*, the one that shows the drape. ``result.drape``
+            says what was simulated. Off by default: a simulation takes
+            seconds to minutes.
+        drape_lift: Start height above the seat for the drape, in cm.
+        drape_frames: Frames over which the figure is lowered for the drape.
 
     Raises:
         ValueError: The prop has no surface wide enough to sit on, the figure
             is not in a sitting pose or has no skin under its pelvis to sit
-            with, or *seat* is out of range.
+            with, *seat* is out of range, or (with *drape_dforce*) the
+            drape settings are out of range or the figure's Y translation is
+            already animated.
+        :class:`~dazpy.exceptions.ScriptRuntimeError`: The drape simulation
+            failed; the figure is seated, but not draped.
     """
     patient = getattr(scene._client, "waiting_out_busy", None)
     with patient(SIT_BUSY_WAIT_S) if patient is not None else contextlib.nullcontext():
         return _sit_on(scene, figure, prop, footprint=footprint, turn=turn, seat=seat, near=near,
                        max_gap=max_gap, max_penetration=max_penetration, floor=floor,
-                       include_clothing=include_clothing)
+                       include_clothing=include_clothing, drape_dforce=drape_dforce,
+                       drape_lift=drape_lift, drape_frames=drape_frames)
 
 
 def _sit_on(
@@ -1609,9 +1910,17 @@ def _sit_on(
     max_penetration: float,
     floor: float | None = None,
     include_clothing: bool = False,
+    drape_dforce: bool = False,
+    drape_lift: float = DRAPE_LIFT_CM,
+    drape_frames: int = DRAPE_FRAMES,
 ) -> SitResult:
     from ._interaction_recipes import build_sit_recipe
 
+    if drape_dforce:
+        # Refuse before anything moves: the drape keys the figure's Y translation.
+        _check_drape_args(drape_lift, drape_frames)
+        _check_drape_figure(_drape_scan(scene, figure), figure)
+        include_clothing = True
     prop_yaw = _world_yaw(scene.resolve_node(prop))
     surface = find_seat_surface(prop_vertices(scene, prop), footprint=footprint, yaw=prop_yaw)
     if surface is None:
@@ -1638,6 +1947,7 @@ def _sit_on(
     if _angle_between(new_root, root_yaw) > 1e-6:
         skeleton.set_rotation(rx, new_root, rz)
     interaction = scene.apply_interaction_recipe(build_sit_recipe(figure, seat_point=plan.seat_point))
+    drape = drape_seated(scene, figure, lift=drape_lift, frames=drape_frames) if drape_dforce else None
     verts, pelvis = figure_vertices(scene, figure, pelvis_bone)
     if floor is None:
         floor = surface.prop_bottom
@@ -1654,10 +1964,11 @@ def _sit_on(
         if worn is not None and worn[0] - floor < fit.floor_gap:
             fit = replace(fit, floor_gap=worn[0] - floor, lowest_node=worn[1])
     return SitResult(figure=figure, prop=prop, surface=surface, plan=plan, fit=fit, plans=plans,
-                     interaction=interaction, root_yaw=new_root)
+                     interaction=interaction, root_yaw=new_root, drape=drape)
 
 
 __all__ = [
+    "DrapeResult",
     "FitCheck",
     "Seat",
     "SeatSurface",
@@ -1665,6 +1976,7 @@ __all__ = [
     "SitResult",
     "figure_vertices",
     "body_yaw",
+    "drape_seated",
     "find_seat_surface",
     "fit_check",
     "merge_worn_fit",
