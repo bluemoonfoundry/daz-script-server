@@ -1003,6 +1003,45 @@ def rest_height(
     return None if lift is None else py + lift
 
 
+def settle_lift(
+    figure_vertices: Iterable[Sequence[float]],
+    surface: SeatSurface,
+    *,
+    max_penetration: float = MAX_PENETRATION_CM,
+    max_lift: float = MAX_PELVIS_GAP_CM,
+    depth: float | None = None,
+) -> float:
+    """How far to lift a figure resting on *surface* so no skin sinks too far into it, in cm.
+
+    :func:`rest_height` sets the buttocks on the surface, but the thighs just
+    in front of them can sit lower (their underside, or a cushion that crowns
+    in front of the buttocks): they sink in. The lift brings the deepest skin
+    to half of *max_penetration*, else to just under it, counting skin as
+    :func:`fit_check` does (over the surface's interior, at most *depth* cm
+    down). It never exceeds *max_lift*, the gap the buttocks may float; 0
+    when nothing sinks in or no lift within it clears the skin.
+    """
+    if depth is None:
+        depth = surface.penetration_depth
+    sunk: list[float] = []
+    for p in figure_vertices:
+        x, y, z = float(p[0]), float(p[1]), float(p[2])
+        h = surface.height_at(x, z)
+        if h is not None and 0.0 < h - y <= depth + max_lift and surface.is_interior(x, z):
+            sunk.append(h - y)
+
+    def clears(lift: float, target: float) -> bool:
+        return all(b - lift <= target or b - lift > depth for b in sunk)
+
+    for target in (max_penetration / 2, max_penetration * 0.99):
+        if clears(0.0, target):
+            return 0.0
+        for lift in sorted(b - target for b in sunk if 0.0 < b - target <= max_lift):
+            if clears(lift, target):
+                return lift
+    return 0.0
+
+
 def _turn_and_move(
     vertices: Sequence[Sequence[float]], pivot: Sequence[float], degrees: float, to: Point,
 ) -> list[Point]:
@@ -1109,7 +1148,8 @@ def plan_sit(
     turned, the pelvis placed on the line through that seat (back against the
     backrest, or knees at the front edge when there is none behind, see
     :func:`overhang_reach`), lowered until the buttocks touch the height map,
-    and checked with :func:`fit_check`.
+    lifted again as far as :func:`settle_lift` needs to keep the thighs out
+    of the seat, and checked with :func:`fit_check`.
 
     Args:
         surface: The seat.
@@ -1206,7 +1246,9 @@ def plan_sit(
         y = rest_height(placed, (x, float(pelvis[1]), z), surface, forward=forward)
         if y is None:
             continue
-        lifted = [(px, py + y - float(pelvis[1]), pz) for px, py, pz in placed]
+        y += settle_lift([(px, py + y - float(pelvis[1]), pz) for px, py, pz in placed], surface,
+                         max_penetration=max_penetration, max_lift=max_gap, depth=depth)
+        lifted =[(px, py + y - float(pelvis[1]), pz) for px, py, pz in placed]
         fit = fit_check(lifted, (x, y, z), surface, max_gap=max_gap, max_penetration=max_penetration,
                         forward=forward)
         plans.append(SitPlan(yaw_degrees=yaw, forward=forward, against_back=against_back,
@@ -1631,6 +1673,7 @@ __all__ = [
     "prop_vertices",
     "rear_reach",
     "rest_height",
+    "settle_lift",
     "sit_on",
     "overhang_reach",
     "snap_direction",

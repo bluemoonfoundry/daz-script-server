@@ -181,6 +181,16 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- `plan_sit()` / `sit_on()` no longer sink the upper thighs into the seat:
+  the buttocks were set on the height map with the thighs left out (skin
+  more than 2 cm in front of the pelvis), so thighs hanging lower than the
+  buttocks, or a cushion crowning in front of them, sank past the 1 cm limit
+  (a G9 sitting pose on the Cloth Sofa couch: 1.17 cm, 4-6 cm in front of the
+  pelvis). The new `settle_lift()` then lifts the pelvis until no interior
+  skin sinks more than half the limit (else just under it), never more than
+  `max_gap`, so the buttocks float at most that. Live on that couch every
+  cushion now passes (0.5 cm, gap 0.67 cm on the middle one).
+  (daz-mcp-server-dhu.37)
 - `export_geometry_frames()` (sync and async) retries a busy Studio inside
   `waiting_out_busy()`, like `execute()`, so `sit_on()` no longer fails when
   it reads the figure while a pose change re-fits its clothing.

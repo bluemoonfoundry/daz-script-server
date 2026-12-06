@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from dazpy import build_sit_recipe
 from dazpy._interaction_profile import BalanceTarget, FootTarget
 from dazpy.seat import (body_yaw, fit_check, find_seat_surface, pelvis_clearance, plan_sit, rear_reach,
-                        overhang_reach, rest_height, sit_on, snap_direction, _turn_and_move)
+                        overhang_reach, rest_height, settle_lift, sit_on, snap_direction, _turn_and_move)
 
 
 # ── synthetic props: vertices only, like /geometry/frames gives them ─────────
@@ -655,6 +655,43 @@ class BodyFrameTests(unittest.TestCase):
         self.assertAlmostEqual(rest_height(verts, (0.0, 52.0, 0.0), surface, forward=(0.0, 1.0)), 52.0)
         fit = fit_check(verts, (0.0, 52.0, 0.0), surface, forward=(0.0, 1.0))
         self.assertAlmostEqual(fit.pelvis_gap, 0.0)
+
+    def test_thighs_over_the_cushion_crown_lift_the_pelvis(self):
+        # dhu.37: the upper thighs' underside, 4-6 cm in front of the pelvis,
+        # hangs 1.2 cm below the buttocks (a cushion that crowns in front of
+        # the buttocks does the same). With the buttocks on the seat they sink
+        # 1.2 cm in; the plan lifts the pelvis until they sink at most half the
+        # limit, and the buttocks float that much, well inside max_gap.
+        verts, pelvis = chair_pose()
+        verts += [(dx, -1.2, dz) for dx in (-8.0, 8.0) for dz in (4.0, 6.0)]
+        plan = plan_sit(find_seat_surface(chair(seat=45)), verts, pelvis)[0]
+        self.assertTrue(plan.against_back)
+        self.assertTrue(plan.fit.passed, plan.fit)
+        self.assertAlmostEqual(plan.fit.penetration, 0.5, delta=1e-6)
+        self.assertAlmostEqual(plan.fit.pelvis_gap, 0.7, delta=1e-6)
+        self.assertAlmostEqual(plan.seat_point[1], 65.7, delta=0.6)
+
+    def test_settling_never_floats_the_buttocks_past_max_gap(self):
+        # Thighs 3.5 cm under the buttocks need more lift than max_gap allows:
+        # the buttocks stay on the seat and the fit fails on penetration.
+        verts, pelvis = chair_pose()
+        verts += [(dx, -3.5, dz) for dx in (-8.0, 8.0) for dz in (4.0, 6.0)]
+        plan = plan_sit(find_seat_surface(chair(seat=45)), verts, pelvis, turn=False)[0]
+        self.assertFalse(plan.fit.penetration_ok)
+        self.assertAlmostEqual(plan.fit.pelvis_gap, 0.0, delta=1e-6)
+
+    def test_settle_lift(self):
+        surface = find_seat_surface(chair(seat=45))
+        self.assertEqual(settle_lift([(0.0, 46.0, 0.0)], surface), 0.0)  # nothing in the seat
+        self.assertAlmostEqual(settle_lift([(0.0, 43.8, 0.0)], surface), 0.7)  # 1.2 in, to 0.5
+        # 2.2 in: half the limit needs 1.7, inside max_gap 2
+        self.assertAlmostEqual(settle_lift([(0.0, 42.8, 0.0)], surface), 1.7)
+        # 2.8 in: half the limit needs 2.3, past max_gap; just under the limit (1.0) needs 1.8+
+        self.assertAlmostEqual(settle_lift([(0.0, 42.2, 0.0)], surface), 1.81, delta=0.01)
+        self.assertEqual(settle_lift([(0.0, 41.5, 0.0)], surface), 0.0)  # 3.5 in: can't clear
+        # Vertices deeper than the seat's depth are under it (tucked legs) and never count.
+        tucked = (0.0, 45.0 - surface.penetration_depth - 5.0, 0.0)
+        self.assertAlmostEqual(settle_lift([(0.0, 43.8, 0.0), tucked], surface), 0.7)
 
     def test_turned_hips_are_planned_square_to_the_seat(self):
         surface = find_seat_surface(boxy_sofa())
