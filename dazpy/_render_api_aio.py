@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 
 from ._client_aio import AsyncDazClient
+from ._result import timing_ms
 from ._render_api import FigureMorphs, RenderBase, RenderResult, RenderVariant, _base_to_dict, _variant_to_dict
 from .exceptions import RenderError, TimeoutError
 
@@ -43,6 +44,9 @@ async def _wait_render_sse_async(
                         output_path=data.get("output_path", ""),
                         file_size_bytes=int(data.get("file_size_bytes", -1)),
                         duration_ms=int(data.get("duration_ms", 0)),
+                        queue_wait_ms=timing_ms(data, "queue_wait_ms"),
+                        exec_ms=timing_ms(data, "exec_ms"),
+                        request_id=request_id,
                     )
                 if event_type == "error":
                     raise RenderError(data.get("error", "Render failed"), request_id=request_id)
@@ -72,6 +76,9 @@ async def _wait_render_sse_async(
                 success=True,
                 output_path=out_path,
                 duration_ms=int(data.get("duration_ms", 0)),
+                queue_wait_ms=timing_ms(data, "queue_wait_ms"),
+                exec_ms=timing_ms(data, "exec_ms"),
+                request_id=request_id,
             )
         status = data.get("status")
         if status == "failed":

@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.abspath(".."))
 project = "dazpy"
 copyright = "2024, Blue Moon Foundry"
 author = "Blue Moon Foundry"
-release = "2.19.0"
+release = "2.20.0"
 version = release
 
 # ── Extensions ────────────────────────────────────────────────────────────────
@@ -43,6 +43,9 @@ napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 napoleon_include_init_with_doc = True
 napoleon_attr_annotations = True
+# Render "Attributes:" as :ivar: fields, so a dataclass field autodoc also
+# lists is not described twice (Sphinx "duplicate object description").
+napoleon_use_ivar = True
 
 # ── Intersphinx ───────────────────────────────────────────────────────────────
 

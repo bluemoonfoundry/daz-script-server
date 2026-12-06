@@ -5,6 +5,7 @@
 #include "MainThreadCall.h"
 #include <QtCore/qmetaobject.h>
 #include <QtCore/qdatetime.h>
+#include <QtCore/qelapsedtimer.h>
 
 // ─── MiddlewareChain ──────────────────────────────────────────────────────────
 
@@ -49,11 +50,12 @@ static bool respondIfMainThreadBusy(DzScriptServerPane* pane, HttpContext& ctx)
 // it has no timeout, so a stuck main thread pins every queued request's
 // ActiveRequestSlot, and a failed invoke leaves the result unset.
 void callOnMainThread(DzScriptServerPane* pane, HttpContext& ctx, int queueTimeoutSec,
-                      const MainThreadCall::FunctionCall::Fn& fn, bool checkBusy)
+                      const MainThreadCall::FunctionCall::Fn& fn, bool checkBusy,
+                      bool runsDuringScript)
 {
     if (checkBusy && respondIfMainThreadBusy(pane, ctx)) return;
     HttpResult result;
-    switch (MainThreadCall::post(pane, new MainThreadCall::FunctionCall(fn),
+    switch (MainThreadCall::post(pane, new MainThreadCall::FunctionCall(fn, runsDuringScript),
                                  queueTimeoutSec * 1000, ctx.isClientGone, &result)) {
     case MainThreadCall::Completed:
         if (result.first < 100 || result.first > 599) {
@@ -241,7 +243,7 @@ ExecuteScriptHandler::ExecuteScriptHandler(DzScriptServerPane* pane, int queueTi
 
 void ExecuteScriptHandler::handle(HttpContext& ctx)
 {
-    const qint64 acceptedAtMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 acceptedAtMs = ctx.arrivedAtMs > 0 ? ctx.arrivedAtMs : QDateTime::currentMSecsSinceEpoch();
     const QByteArray body = stdToQBA(ctx.body), ip = stdToQBA(ctx.remoteAddr);
     callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [body, ip, acceptedAtMs](DzScriptServerPane* pane) {
         return pane->handleExecuteRequest(body, ip, acceptedAtMs);
@@ -293,10 +295,11 @@ void ScriptExecuteHandler::handle(HttpContext& ctx)
         return;
     }
 
+    const qint64 acceptedAtMs = ctx.arrivedAtMs > 0 ? ctx.arrivedAtMs : QDateTime::currentMSecsSinceEpoch();
     const QByteArray script = stdToQBA(scriptText), scriptId = stdToQBA(ctx.urlMatch);
     const QByteArray body = stdToQBA(ctx.body), ip = stdToQBA(ctx.remoteAddr);
-    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [script, scriptId, body, ip](DzScriptServerPane* pane) {
-        return pane->handleRegistryExecuteRequest(script, scriptId, body, ip);
+    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [script, scriptId, body, ip, acceptedAtMs](DzScriptServerPane* pane) {
+        return pane->handleRegistryExecuteRequest(script, scriptId, body, ip, acceptedAtMs);
     }, /*checkBusy=*/false);
 }
 
@@ -320,16 +323,17 @@ void AsyncExecuteHandler::handle(HttpContext& ctx)
     // cancellation impossible while Daz is busy.
     QByteArray clientIPBytes(ctx.remoteAddr.c_str(), (int)ctx.remoteAddr.size());
     HttpResult result = m_pPane->handleAsyncExecuteEnqueue(
-        bodyBytes, clientIPBytes, m_maxScriptLengthKB, corrBytes);
+        bodyBytes, clientIPBytes, m_maxScriptLengthKB, corrBytes, ctx.arrivedAtMs);
     ctx.respond(result.first, result.second);
 #else
     // Qt 4's JsonStd parser uses QScriptEngine, so Studio 4 must retain the
     // main-thread crossing even though Studio 6 can enqueue directly.
     const QByteArray clientIPBytes = stdToQBA(ctx.remoteAddr);
     const int maxKB = m_maxScriptLengthKB;
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
     callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(),
-        [bodyBytes, clientIPBytes, maxKB, corrBytes](DzScriptServerPane* pane) {
-            return pane->handleAsyncExecuteEnqueue(bodyBytes, clientIPBytes, maxKB, corrBytes);
+        [bodyBytes, clientIPBytes, maxKB, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+            return pane->handleAsyncExecuteEnqueue(bodyBytes, clientIPBytes, maxKB, corrBytes, arrivedAtMs);
         });
 #endif
 }
@@ -356,12 +360,13 @@ void AsyncScriptHandler::handle(HttpContext& ctx)
     QByteArray corrBytes(ctx.correlationId.c_str(), (int)ctx.correlationId.size());
 #if DAZ_SDK_MAJOR_VERSION >= 6
     HttpResult result = m_pPane->handleAsyncScriptEnqueue(
-        scriptBytes, scriptIdBytes, bodyBytes, corrBytes);
+        scriptBytes, scriptIdBytes, bodyBytes, corrBytes, ctx.arrivedAtMs);
     ctx.respond(result.first, result.second);
 #else
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
     callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(),
-        [scriptBytes, scriptIdBytes, bodyBytes, corrBytes](DzScriptServerPane* pane) {
-            return pane->handleAsyncScriptEnqueue(scriptBytes, scriptIdBytes, bodyBytes, corrBytes);
+        [scriptBytes, scriptIdBytes, bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+            return pane->handleAsyncScriptEnqueue(scriptBytes, scriptIdBytes, bodyBytes, corrBytes, arrivedAtMs);
         });
 #endif
 }
@@ -421,8 +426,9 @@ RenderHandler::RenderHandler(DzScriptServerPane* pane) : m_pPane(pane) {}
 void RenderHandler::handle(HttpContext& ctx)
 {
     const QByteArray bodyBytes = stdToQBA(ctx.body), corrBytes = stdToQBA(ctx.correlationId);
-    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes](DzScriptServerPane* pane) {
-        return pane->handleAsyncRenderEnqueue(bodyBytes, corrBytes);
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
+    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+        return pane->handleAsyncRenderEnqueue(bodyBytes, corrBytes, arrivedAtMs);
     });
 }
 
@@ -431,8 +437,9 @@ RenderBatchHandler::RenderBatchHandler(DzScriptServerPane* pane) : m_pPane(pane)
 void RenderBatchHandler::handle(HttpContext& ctx)
 {
     const QByteArray bodyBytes = stdToQBA(ctx.body), corrBytes = stdToQBA(ctx.correlationId);
-    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes](DzScriptServerPane* pane) {
-        return pane->handleAsyncRenderBatchEnqueue(bodyBytes, corrBytes);
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
+    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+        return pane->handleAsyncRenderBatchEnqueue(bodyBytes, corrBytes, arrivedAtMs);
     });
 }
 
@@ -441,8 +448,9 @@ RenderAnimationHandler::RenderAnimationHandler(DzScriptServerPane* pane) : m_pPa
 void RenderAnimationHandler::handle(HttpContext& ctx)
 {
     const QByteArray bodyBytes = stdToQBA(ctx.body), corrBytes = stdToQBA(ctx.correlationId);
-    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes](DzScriptServerPane* pane) {
-        return pane->handleAsyncRenderAnimationEnqueue(bodyBytes, corrBytes);
+    const qint64 arrivedAtMs = ctx.arrivedAtMs;
+    callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes, corrBytes, arrivedAtMs](DzScriptServerPane* pane) {
+        return pane->handleAsyncRenderAnimationEnqueue(bodyBytes, corrBytes, arrivedAtMs);
     });
 }
 
@@ -466,4 +474,81 @@ void SaveCopyHandler::handle(HttpContext& ctx)
     callOnMainThread(m_pPane, ctx, m_pPane->mainThreadQueueTimeoutSec(), [bodyBytes](DzScriptServerPane* pane) {
         return pane->handleSaveCopy(bodyBytes);
     });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+DialogHandler::DialogHandler(DzScriptServerPane* pane) : m_pPane(pane) {}
+
+void DialogHandler::handle(HttpContext& ctx)
+{
+    ctx.responseBody = m_pPane->modalJson();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+DialogRespondHandler::DialogRespondHandler(DzScriptServerPane* pane, int queueTimeoutSec)
+    : m_pPane(pane), m_queueTimeoutSec(queueTimeoutSec) {}
+
+void DialogRespondHandler::handle(HttpContext& ctx)
+{
+    // checkBusy=false: the whole point is to answer while Studio is blocked on
+    // the dialog (MODAL_BLOCKED) or a script is waiting in it (STUDIO_BUSY).
+    // runsDuringScript=true: the modal's own event loop picks the call up even
+    // though the script that opened the dialog is still on the stack.
+    const QByteArray bodyBytes = stdToQBA(ctx.body);
+    const DzScriptServerPane::DialogClickPtr click = std::make_shared<DzScriptServerPane::DialogClick>();
+    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [bodyBytes, click](DzScriptServerPane* pane) {
+        return pane->handleDialogRespond(bodyBytes, click);
+    }, /*checkBusy=*/false, /*runsDuringScript=*/true);
+    // ctx now holds an error, or the fallback body for a queued click (0d4).
+    // queued was written before the main-thread call completed, so it is
+    // visible here.
+    if (!click->queued) return;
+
+    // Wait until the click has run and either returned or opened a nested
+    // modal (DzScriptServerPane::DialogClick). On timeout or a closed client
+    // the fallback body stands; the click still happens.
+    QElapsedTimer waited;
+    waited.start();
+    for (;;) {
+        if (click->done.tryAcquire(1, ServerConfig::MAIN_THREAD_POLL_SLICE_MS)) {
+            ctx.respond(click->result.first, click->result.second);
+            return;
+        }
+        if (waited.elapsed() >= ServerConfig::DIALOG_CLICK_CONFIRM_MS
+            || (ctx.isClientGone && ctx.isClientGone()))
+            return;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+DialogRulesHandler::DialogRulesHandler(DzScriptServerPane* pane) : m_pPane(pane) {}
+
+void DialogRulesHandler::handle(HttpContext& ctx)
+{
+    ctx.responseBody = m_pPane->dialogRulesJson();
+}
+
+DialogRuleWriteHandler::DialogRuleWriteHandler(DzScriptServerPane* pane, int queueTimeoutSec, bool remove)
+    : m_pPane(pane), m_queueTimeoutSec(queueTimeoutSec), m_remove(remove) {}
+
+void DialogRuleWriteHandler::handle(HttpContext& ctx)
+{
+    // Same threading as /dialog/respond: an agent adds a rule exactly while a
+    // dialog is open, so neither MODAL_BLOCKED nor a running script refuses it.
+    if (m_remove) {
+        const auto it = ctx.queryParams.find("title");
+        const bool has = it != ctx.queryParams.end();
+        const QByteArray title = has ? stdToQBA(it->second) : QByteArray();
+        callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [has, title](DzScriptServerPane* pane) {
+            return pane->handleDialogRuleRemove(has, title);
+        }, /*checkBusy=*/false, /*runsDuringScript=*/true);
+        return;
+    }
+    const QByteArray bodyBytes = stdToQBA(ctx.body);
+    callOnMainThread(m_pPane, ctx, m_queueTimeoutSec, [bodyBytes](DzScriptServerPane* pane) {
+        return pane->handleDialogRuleAdd(bodyBytes);
+    }, /*checkBusy=*/false, /*runsDuringScript=*/true);
 }

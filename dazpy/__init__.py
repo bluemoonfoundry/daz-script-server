@@ -13,7 +13,7 @@ Typical usage::
     figure.find_bone("r_forearm").set_local_rotation(0, 0, 45)
 """
 
-__version__ = "2.19.0"
+__version__ = "2.20.0"
 
 from ._client import DazClient
 from ._scene import (
@@ -130,6 +130,10 @@ from .cinematics import (
 )
 from . import shots
 from . import shot_library
+from . import crowd
+from . import impostor
+from . import crowd_scene
+from . import seat
 from .shots import Shot, CoveragePlan, apply_shot
 from ._result import ExecutionResult
 from ._polling import execute_long
@@ -151,6 +155,7 @@ from .exceptions import (
     DazBusyError,
     DazError,
     MaterialError,
+    ModalBlockedError,
     NodeNotFoundError,
     PropertyNotFoundError,
     RecipeNotAppliedError,
@@ -165,6 +170,7 @@ from .exceptions import (
     StudioBusyError,
     TimeoutError as TimeoutError,  # re-export; not in __all__
 )
+from ._render_cull import CullResult
 from ._scene_check import CheckFinding, CheckReport
 from ._version import MIN_SERVER_VERSION, VersionCheck
 from ._recipe_model import SceneRecipe
@@ -180,6 +186,10 @@ from . import exceptions
 __all__ = [
     "shots",
     "shot_library",
+    "crowd",
+    "impostor",
+    "crowd_scene",
+    "seat",
     "Shot",
     "CoveragePlan",
     "apply_shot",
@@ -324,6 +334,7 @@ __all__ = [
     "ContentBrowserFinder",
     "CheckFinding",
     "CheckReport",
+    "CullResult",
     "render",
     "render_variants",
     "SceneEvent",
@@ -341,6 +352,7 @@ __all__ = [
     "DazBusyError",
     "DazError",
     "MaterialError",
+    "ModalBlockedError",
     "NodeNotFoundError",
     "PropertyNotFoundError",
     "RecipeNotAppliedError",

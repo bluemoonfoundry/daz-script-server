@@ -2191,6 +2191,478 @@ class TestGeometryFrames(unittest.TestCase):
 
 # ─── Render batch ────────────────────────────────────────────────────────────
 
+class TestDialogRespond(unittest.TestCase):
+    """GET /dialog + POST /dialog/respond against a real Qt modal (dhu.1).
+
+    An async script opens a MessageBox and blocks inside it. The test reads the
+    dialog, checks other routes get 423, refuses a wrong label and a wrong
+    title without clicking, clicks the right button, and checks the script
+    resumes with that button's index.
+    """
+
+    def _dialog(self):
+        r = requests.get(f"{BASE_URL}/dialog", headers=auth_headers(), timeout=5)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def _respond(self, body):
+        return requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                             json=body, timeout=15)
+
+    def test_no_dialog(self):
+        self.assertEqual(self._dialog(), {"active": False})
+        r = self._respond({"button": "OK"})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error_code"], "NO_MODAL_DIALOG")
+
+    def test_missing_button_is_400(self):
+        r = self._respond({})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()["error_code"], "MISSING_FIELD")
+
+    def test_click_unblocks_the_script_that_opened_the_dialog(self):
+        title = f"dhu1-probe-{uuid.uuid4().hex[:8]}"
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(), json={
+            "script": iife(f'return MessageBox.question("Pick one", "{title}", "Alpha", "Beta");'),
+        }, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        request_id = r.json()["request_id"]
+        try:
+            snap, opened = poll_until(self._dialog, lambda d: d.get("active"), timeout=15, interval=0.2)
+            self.assertTrue(opened, f"dialog never opened: {snap}")
+            self.assertEqual(snap["title"], title)
+            self.assertEqual(snap["buttons"], ["Alpha", "Beta"])
+
+            blocked = execute(script="1;")
+            self.assertEqual(blocked.status_code, 423, blocked.text)
+            self.assertEqual(blocked.json()["modal"]["title"], title)
+
+            wrong = self._respond({"button": "Gamma"})
+            self.assertEqual(wrong.status_code, 409, wrong.text)
+            self.assertEqual(wrong.json()["error_code"], "DIALOG_BUTTON_UNAVAILABLE")
+            self.assertIn("Alpha, Beta", wrong.json()["detail"])
+            stale = self._respond({"button": "Beta", "title": "some other dialog"})
+            self.assertEqual(stale.status_code, 409, stale.text)
+            self.assertEqual(stale.json()["error_code"], "DIALOG_CHANGED")
+            self.assertTrue(self._dialog().get("active"), "a refused request clicked anyway")
+
+            ok = self._respond({"button": "Beta", "title": title})
+            self.assertEqual(ok.status_code, 200, ok.text)
+            self.assertEqual(ok.json()["clicked"], "Beta")
+            # No poll interval: the snapshot is re-sampled before the response.
+            self.assertEqual(self._dialog(), {"active": False})
+        finally:
+            # Never leave Studio blocked: answer whatever is still open.
+            left = self._dialog()
+            if left.get("active") and left.get("title") == title:
+                self._respond({"button": "Alpha", "title": title})
+
+        _, closed = poll_until(self._dialog, lambda d: not d.get("active"), timeout=5, interval=0.1)
+        self.assertTrue(closed, "dialog still reported after the click")
+        self.assertEqual(poll_status(request_id).get("status"), "completed")
+        result = get_result(request_id).json()
+        self.assertEqual(result.get("result"), 1, result)  # index of "Beta"
+        self.assertEqual(execute(script="1;").status_code, 200)
+
+
+    def test_button_that_opens_a_nested_dialog_answers_at_once(self):
+        """A button whose handler opens another modal (0d4): the response comes
+        while the nested dialog is open, and that one can be answered too."""
+        title = f"0d4-outer-{uuid.uuid4().hex[:8]}"
+        nested = f"0d4-nested-{uuid.uuid4().hex[:8]}"
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(), json={
+            "script": iife(f"""
+                var dlg = new DzBasicDialog();
+                dlg.caption = "{title}";
+                var open = new DzPushButton(dlg);
+                open.text = "Open";
+                dlg.addWidget(open);
+                var nestedResult = -1;
+                open.clicked.connect(function() {{
+                    nestedResult = MessageBox.information("nested", "{nested}", "Close");
+                }});
+                var outer = dlg.exec();
+                return {{outer: outer ? 1 : 0, nested: nestedResult}};
+            """),
+        }, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        request_id = r.json()["request_id"]
+        try:
+            snap, opened = poll_until(self._dialog, lambda d: d.get("title") == title,
+                                      timeout=15, interval=0.2)
+            self.assertTrue(opened, f"dialog never opened: {snap}")
+            self.assertIn("Open", snap["buttons"])
+            cancel = next(b for b in snap["buttons"] if b != "Open" and b not in ("Accept", "OK"))
+
+            started = time.monotonic()
+            first = self._respond({"button": "Open", "title": title})
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertLess(time.monotonic() - started, 5, "the click waited for the nested dialog")
+            body = first.json()
+            self.assertFalse(body["click_returned"], body)
+            self.assertEqual(body["modal"]["title"], nested, body)
+            self.assertEqual(self._dialog()["title"], nested)
+
+            second = self._respond({"button": "Close", "title": nested})
+            self.assertEqual(second.status_code, 200, second.text)
+            self.assertTrue(second.json()["click_returned"], second.text)
+            self.assertEqual(second.json()["modal"]["title"], title, second.text)
+
+            third = self._respond({"button": cancel, "title": title})
+            self.assertEqual(third.status_code, 200, third.text)
+            self.assertTrue(third.json()["click_returned"], third.text)
+            self.assertEqual(third.json()["modal"], {"active": False}, third.text)
+        finally:
+            for _ in range(3):
+                left = self._dialog()
+                if left.get("title") == nested:
+                    self._respond({"button": "Close", "title": nested})
+                elif left.get("title") == title:
+                    others = [b for b in left["buttons"] if b != "Open" and b not in ("Accept", "OK")]
+                    if not others:
+                        break
+                    self._respond({"button": others[0], "title": title})
+                else:
+                    break
+
+        self.assertEqual(poll_status(request_id).get("status"), "completed")
+        result = get_result(request_id).json()
+        self.assertEqual(result.get("result"), {"outer": 0, "nested": 0}, result)
+
+
+class TestDialogRules(unittest.TestCase):
+    """GET/POST/DELETE /dialog/rules and auto-dismiss by rule (dhu.2).
+
+    No route can turn auto-dismiss on, so the auto-click tests read the switch
+    and skip the half that doesn't apply: run this class once with the pane's
+    "Auto-dismiss known dialogs using rules" unticked and once ticked.
+    """
+
+    def setUp(self):
+        self._added = []
+
+    def tearDown(self):
+        for title in self._added:
+            self._remove(title)
+
+    def _title(self):
+        return f"dhu2-{uuid.uuid4().hex[:8]}"
+
+    def _get(self):
+        r = requests.get(f"{BASE_URL}/dialog/rules", headers=auth_headers(), timeout=5)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def _add(self, body):
+        r = requests.post(f"{BASE_URL}/dialog/rules", headers=auth_headers(), json=body, timeout=15)
+        if r.status_code == 200:
+            self._added.append(r.json()["rule"]["title"])
+        return r
+
+    def _remove(self, title=None):
+        params = {} if title is None else {"title": title}
+        return requests.delete(f"{BASE_URL}/dialog/rules", headers=auth_headers(),
+                               params=params, timeout=15)
+
+    def _listed(self, title):
+        return [r for r in self._get()["rules"] if r["title"] == title]
+
+    def test_get_shape(self):
+        body = self._get()
+        for key in ("success", "enabled", "scope", "rules", "recent", "auto_dismissed"):
+            self.assertIn(key, body)
+        self.assertIn(body["scope"], ("Studio4", "Studio6"))
+
+    def test_add_list_remove(self):
+        t = self._title()
+        r = self._add({"title": t, "button": "Beta"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIs(r.json()["replaced"], False)
+        self.assertEqual(r.json()["rule"]["button"], "Beta")
+        self.assertEqual([x["button"] for x in self._listed(t)], ["Beta"])
+
+        r = self._add({"title": t, "button": "Alpha"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIs(r.json()["replaced"], True)
+        self.assertEqual([x["button"] for x in self._listed(t)], ["Alpha"])
+
+        gone = self._remove(t)
+        self.assertEqual(gone.status_code, 200, gone.text)
+        self.assertIs(gone.json()["removed"], True)
+        self.assertIs(self._remove(t).json()["removed"], False)
+        self.assertEqual(self._listed(t), [])
+
+    def test_protected_title_refused(self):
+        r = self._add({"title": "Overwrite Existing?", "button": "No"})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error_code"], "DIALOG_RULE_PROTECTED")
+        self.assertIn("overwrite", r.json()["detail"].lower())
+        self.assertEqual(self._listed("Overwrite Existing?"), [])
+
+    def test_protected_button_refused(self):
+        r = self._add({"title": self._title(), "button": "Don't Save"})
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertEqual(r.json()["error_code"], "DIALOG_RULE_PROTECTED")
+
+    def test_invalid_bodies(self):
+        r = self._add({})
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()["error_code"], "MISSING_FIELD")
+        for body in ({"title": "", "button": "OK"}, {"title": 5, "button": "OK"}):
+            r = self._add(body)
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertEqual(r.json()["error_code"], "INVALID_FIELD")
+        r = self._remove()
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertEqual(r.json()["error_code"], "MISSING_FIELD")
+
+    def test_limit(self):
+        existing = len(self._get()["rules"])
+        titles = [self._title() for _ in range(50 - existing)]
+        for t in titles:
+            self.assertEqual(self._add({"title": t, "button": "OK"}).status_code, 200)
+        over = self._add({"title": self._title(), "button": "OK"})
+        self.assertEqual(over.status_code, 409, over.text)
+        self.assertEqual(over.json()["error_code"], "DIALOG_RULE_LIMIT")
+        if titles:
+            self.assertEqual(self._add({"title": titles[0], "button": "Cancel"}).status_code, 200)
+
+    def test_switch_not_writable(self):
+        before = self._get()["enabled"]
+        r = self._add({"title": self._title(), "button": "OK", "enabled": not before})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIs(r.json()["enabled"], before)
+        self.assertIs(self._get()["enabled"], before)
+
+    # ── with a real dialog open ──────────────────────────────────────────────
+
+    def _dialog(self):
+        r = requests.get(f"{BASE_URL}/dialog", headers=auth_headers(), timeout=5)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def _open_dialog(self, title):
+        """Open MessageBox.question(title) from an async job; return its request id."""
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(), json={
+            "script": iife(f'return MessageBox.question("Pick one", "{title}", "Alpha", "Beta");'),
+        }, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["request_id"]
+
+    def _answer_if_open(self, title):
+        left = self._dialog()
+        if left.get("active") and left.get("title") == title:
+            requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                          json={"button": "Alpha", "title": title}, timeout=15)
+        poll_until(self._dialog, lambda d: not d.get("active"), timeout=5, interval=0.1)
+
+    def _wait_open(self, title):
+        snap, opened = poll_until(self._dialog, lambda d: d.get("title") == title,
+                                  timeout=15, interval=0.2)
+        self.assertTrue(opened, f"dialog never opened: {snap}")
+
+    def _stays_open(self, title, seconds=2.0):
+        time.sleep(seconds)  # >= 4 poll ticks
+        self.assertEqual(self._dialog().get("title"), title, "dialog was clicked")
+
+    def test_works_while_dialog_open(self):
+        t = self._title()
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            r = self._add({"title": self._title(), "button": "OK"})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(self._get()["success"], True)
+        finally:
+            self._answer_if_open(t)
+
+    def _metric(self):
+        return requests.get(f"{BASE_URL}/metrics", timeout=5).json()["dialog_auto_dismissed"]
+
+    def test_switch_off_never_clicks(self):
+        if self._get()["enabled"]:
+            self.skipTest("auto-dismiss is ticked in the pane")
+        t = self._title()
+        before = self._get()["auto_dismissed"]
+        self._add({"title": t, "button": "Beta"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+        self.assertEqual(self._get()["auto_dismissed"], before)
+
+    def test_switch_on_clicks_and_audits(self):
+        if not self._get()["enabled"]:
+            self.skipTest("tick 'Auto-dismiss known dialogs using rules' in the pane to run this")
+        t = self._title()
+        metric_before = self._metric()
+        self._add({"title": t, "button": "Beta"})
+        request_id = self._open_dialog(t)
+        try:
+            self.assertEqual(poll_status(request_id, timeout=10).get("status"), "completed")
+            self.assertEqual(get_result(request_id).json().get("result"), 1)  # "Beta"
+        finally:
+            self._answer_if_open(t)
+        self.assertEqual(self._metric(), metric_before + 1)
+        recent = self._get()["recent"][0]
+        self.assertEqual(recent["title"], t)
+        self.assertEqual(recent["button"], "Beta")
+        self.assertIn("Pick one", recent["message"])
+
+    def test_unlisted_dialog_not_clicked(self):
+        t = self._title()
+        self._add({"title": t + "-other", "button": "Beta"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    def test_case_mismatch_not_clicked(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t.upper(), "button": "Beta"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    def test_missing_button_not_clicked(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t, "button": "Gamma"})
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    def test_rule_added_after_open_not_retroactive(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            self._add({"title": t, "button": "Beta"})
+            self._stays_open(t)
+        finally:
+            self._answer_if_open(t)
+
+    # ── review fixes: nested modals, generic titles, reopen loops ──────────
+
+    def _open_script(self, body):
+        r = requests.post(f"{BASE_URL}/execute/async", headers=auth_headers(),
+                          json={"script": iife(body)}, timeout=10)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()["request_id"]
+
+    def _close_all(self, prefix, cancel="Cancel"):
+        """Answer every dialog whose title starts with prefix (inner ones first)."""
+        for _ in range(30):
+            d = self._dialog()
+            if not d.get("active") or not d.get("title", "").startswith(prefix):
+                return
+            labels = d["buttons"]
+            button = cancel if cancel in labels else ("OK" if "OK" in labels else labels[-1])
+            requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                          json={"button": button, "title": d["title"]}, timeout=15)
+            time.sleep(0.3)
+
+    def test_nested_modal_does_not_reclick_outer(self):
+        """The rule button opens a nested dialog without closing the outer one:
+        when the nested one closes, the outer one must not be clicked again."""
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        before = self._get()["auto_dismissed"]
+        self._add({"title": t, "button": "Open"})
+        self._add({"title": t + "-inner", "button": "OK"})
+        self._open_script(f'''
+            var dlg = new DzBasicDialog();
+            dlg.caption = "{t}";
+            var btn = new DzPushButton(dlg);
+            btn.text = "Open";
+            connect(btn, "clicked()", function() {{ MessageBox.information("inner", "{t}-inner", "OK"); }});
+            dlg.addWidget(btn);
+            return dlg.exec();''')
+        try:
+            self._wait_open(t)
+            time.sleep(3)
+            self.assertEqual(self._dialog().get("title"), t)
+            self.assertEqual(self._get()["auto_dismissed"] - before, 2)  # Open once, inner OK once
+        finally:
+            self._close_all(t)
+
+    def test_dialog_offering_protected_button_not_clicked(self):
+        """A rule on a generic title must not click a dialog that also offers
+        a work-losing button (a save prompt), whatever the rule's button."""
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t, "button": "Keep"})
+        self._open_script(f'return MessageBox.question("Close the scene?", "{t}", "Keep", "Discard");')
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._close_all(t, cancel="Keep")
+
+    def test_dialog_with_protected_message_not_clicked(self):
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        self._add({"title": t, "button": "No"})
+        self._open_script(f'return MessageBox.question("Save changes before closing?", "{t}", "Yes", "No");')
+        try:
+            self._wait_open(t)
+            self._stays_open(t)
+        finally:
+            self._close_all(t, cancel="No")
+
+    def test_reopening_dialog_paused_after_five_clicks(self):
+        """A dialog that reopens after every click must not be clicked forever."""
+        if not self._get()["enabled"]:
+            self.skipTest("auto-dismiss is not ticked in the pane")
+        t = self._title()
+        before = self._get()["auto_dismissed"]
+        self._add({"title": t, "button": "Retry"})
+        self._open_script(f'''
+            for (var i = 0; i < 20; i++) {{
+                if (MessageBox.question("again", "{t}", "Retry", "Stop") == 1) return i;
+            }}
+            return 20;''')
+        try:
+            time.sleep(4)
+            self.assertEqual(self._dialog().get("title"), t, "loop was not paused")
+            self.assertEqual(self._get()["auto_dismissed"] - before, 5)
+        finally:
+            self._close_all(t, cancel="Stop")
+
+    def test_respond_not_counted(self):
+        t = self._title()
+        before = self._get()
+        self._open_dialog(t)
+        try:
+            self._wait_open(t)
+            r = requests.post(f"{BASE_URL}/dialog/respond", headers=auth_headers(),
+                              json={"button": "Alpha", "title": t}, timeout=15)
+            self.assertEqual(r.status_code, 200, r.text)
+        finally:
+            self._answer_if_open(t)
+        after = self._get()
+        self.assertEqual(after["auto_dismissed"], before["auto_dismissed"])
+        self.assertEqual(after["recent"], before["recent"])
+
+
 class TestRenderBatch(unittest.TestCase):
     """Two 64x64 viewport variants through POST /render/batch."""
 

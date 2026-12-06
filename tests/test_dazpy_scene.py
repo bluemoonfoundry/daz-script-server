@@ -594,20 +594,39 @@ class TestDazSceneDForceSimulation(unittest.TestCase):
         with self.assertRaises(exceptions.ScriptRuntimeError):
             scene.run_dforce_simulation(wait=True)
 
-    def test_run_dforce_simulation_defaults_to_live_pose(self):
+    def test_run_dforce_simulation_leaves_settings_alone_by_default(self):
+        """No memorized_pose/frames: the Simulation Settings pane is not touched."""
         scene = self._scene()
         scene._client.execute_async_submit.return_value = "req-live"
         scene.run_dforce_simulation(wait=False)
         script = scene._client.execute_async_submit.call_args[0][0]
-        self.assertIn("startFromMemorizedPose = false", script)
+        self.assertNotIn("Start Bones From Memorized Pose", script)
+        self.assertNotIn("Frames To Simulate", script)
 
-    def test_run_dforce_simulation_memorized_pose_sets_engine_flag(self):
+    def test_run_dforce_simulation_never_writes_the_settings_snapshot(self):
+        """getGlobalSimulationSettings() is a copy: writing it is lost (e32)."""
+        scene = self._scene()
+        scene._client.execute_async_submit.return_value = "req-snap"
+        scene.run_dforce_simulation(memorized_pose=True, frames="timeline", wait=False)
+        script = scene._client.execute_async_submit.call_args[0][0]
+        self.assertNotIn("getGlobalSimulationSettings", script)
+
+    def test_run_dforce_simulation_memorized_pose_writes_holder_property(self):
         scene = self._scene()
         scene._client.execute_async_submit.return_value = "req-mem"
+        scene.run_dforce_simulation(memorized_pose=False, wait=False)
+        script = scene._client.execute_async_submit.call_args[0][0]
+        self.assertIn("getPropertyHolder()", script)
+        self.assertIn('"Start Bones From Memorized Pose": false', script)
+        self.assertLess(script.index("dforceApplySettings("), script.index("mgr.simulate()"))
+
+    def test_run_dforce_simulation_pins_the_settings_holder(self):
+        """The holder is JS-owned: a GC frees it unless pinned (crashed Studio, e32)."""
+        scene = self._scene()
+        scene._client.execute_async_submit.return_value = "req-pin"
         scene.run_dforce_simulation(memorized_pose=True, wait=False)
         script = scene._client.execute_async_submit.call_args[0][0]
-        self.assertIn("getGlobalSimulationSettings", script)
-        self.assertIn("startFromMemorizedPose = true", script)
+        self.assertIn("(function() { return this; })().__dazSimSettingsPin = ", script)
 
     def test_run_dforce_simulation_memorized_pose_with_nodes(self):
         scene = self._scene()
@@ -615,8 +634,79 @@ class TestDazSceneDForceSimulation(unittest.TestCase):
         node = DazNode(scene._client, NodeIdentifier("Skirt"))
         scene.run_dforce_simulation(nodes=[node], memorized_pose=True, wait=False)
         script = scene._client.execute_async_submit.call_args[0][0]
-        self.assertIn("startFromMemorizedPose = true", script)
-        self.assertIn("customSimulate", script)
+        self.assertIn('"Start Bones From Memorized Pose": true', script)
+        self.assertLess(script.index("dforceApplySettings("), script.index("customSimulate"))
+
+    def test_run_dforce_simulation_frames_current_and_timeline(self):
+        for frames, index in (("current", 0), ("timeline", 1)):
+            scene = self._scene()
+            scene._client.execute_async_submit.return_value = "req-frames"
+            scene.run_dforce_simulation(frames=frames, wait=False)
+            script = scene._client.execute_async_submit.call_args[0][0]
+            self.assertIn(f'"Frames To Simulate": {index}', script)
+            self.assertNotIn('"Simulation Range"', script)
+
+    def test_run_dforce_simulation_frames_custom_range(self):
+        scene = self._scene()
+        scene._client.execute_async_submit.return_value = "req-range"
+        scene.run_dforce_simulation(frames=(0, 30), wait=False)
+        script = scene._client.execute_async_submit.call_args[0][0]
+        self.assertIn('"Frames To Simulate": 2', script)
+        self.assertIn('"Simulation Range": [0, 30]', script)
+
+    def test_run_dforce_simulation_rejects_bad_frames(self):
+        scene = self._scene()
+        for bad in ("all", (30, 0), (-1, 5), (0, 1.5), (1, 2, 3), 7):
+            with self.subTest(frames=bad), self.assertRaises(ValueError):
+                scene.run_dforce_simulation(frames=bad, wait=False)
+        scene._client.execute_async_submit.assert_not_called()
+
+    def test_run_dforce_simulation_settings_error_is_raised(self):
+        scene = self._scene()
+        scene._client.execute_async_submit.return_value = "req-bad"
+        scene._client.get_request_result.return_value = {
+            "success": True,
+            "result": {"error": "no dForce settings holder on the active engine"},
+            "output": [],
+            "duration_ms": 1.0,
+        }
+        with self.assertRaises(exceptions.ScriptRuntimeError):
+            scene.run_dforce_simulation(frames="timeline", wait=True)
+
+    def test_get_dforce_settings_returns_values_by_name(self):
+        values = {"Frames To Simulate": "Current Frame", "Simulation Range": [1, 30]}
+        scene = self._scene({"settings": values})
+        self.assertEqual(scene.get_dforce_settings(), values)
+        script = scene._client.execute.call_args[0][0]
+        self.assertIn("(function() { return this; })().__dazSimSettingsPin = ", script)
+        self.assertNotIn("getGlobalSimulationSettings", script)
+
+    def test_get_dforce_settings_raises_without_engine(self):
+        scene = self._scene({"error": "no active simulation engine"})
+        with self.assertRaises(exceptions.ScriptRuntimeError):
+            scene.get_dforce_settings()
+
+    def test_set_dforce_settings_sends_values_and_returns_readback(self):
+        readback = {"Subframes": 12, "Frames To Simulate": "Animated (Custom)"}
+        scene = self._scene({"settings": readback})
+        result = scene.set_dforce_settings({"Subframes": 12, "Frames To Simulate": "Animated (Custom)"})
+        self.assertEqual(result, readback)
+        script = scene._client.execute.call_args[0][0]
+        self.assertIn('"Subframes": 12', script)
+        self.assertIn("dforceApplySettings(", script)
+        self.assertIn("setInt2Value(new DzInt2(", script)
+
+    def test_set_dforce_settings_raises_on_rejected_keys(self):
+        scene = self._scene({"error": "unknown dForce setting: Wobble"})
+        with self.assertRaises(ValueError):
+            scene.set_dforce_settings({"Wobble": 1})
+
+    def test_set_dforce_settings_validates_locally(self):
+        scene = self._scene()
+        for bad in ({}, {"Gravity": float("nan")}, {"Gravity": None}, {"Simulation Range": [1]}, {3: 1}):
+            with self.subTest(settings=bad), self.assertRaises(ValueError):
+                scene.set_dforce_settings(bad)
+        scene._client.execute.assert_not_called()
 
 
 class TestDazSceneStateApply(unittest.TestCase):

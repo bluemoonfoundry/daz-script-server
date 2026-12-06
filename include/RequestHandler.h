@@ -31,11 +31,15 @@ struct HttpContext {
     // Request::is_connection_closed). Empty when not backed by a socket.
     std::function<bool()> isClientGone;
 
+    // Epoch ms when the request was read off the socket (toContext). Job
+    // results measure queue_wait_ms from here (dhu.3). 0 when not set.
+    long long   arrivedAtMs;
+
     int         responseStatus;
     std::string responseBody;
     std::string responseContentType;
 
-    HttpContext() : responseStatus(200), responseContentType("application/json") {}
+    HttpContext() : arrivedAtMs(0), responseStatus(200), responseContentType("application/json") {}
 
     std::string getHeader(const std::string& name) const {
         std::map<std::string, std::string>::const_iterator it = headers.find(name);
@@ -304,4 +308,49 @@ public:
     void handle(HttpContext& ctx) override;
 private:
     DzScriptServerPane* m_pPane;
+};
+
+// GET /dialog: the modal dialog DAZ Studio is blocked on, from the snapshot the
+// main thread samples every PROGRESS_POLL_INTERVAL_MS. Never crosses threads,
+// so it answers while the main thread is stuck in the dialog.
+class DialogHandler : public IRequestHandler {
+public:
+    explicit DialogHandler(DzScriptServerPane* pane);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+};
+
+// POST /dialog/respond {"button":"Yes","title"?:"..."}: click one button on the
+// open Qt modal dialog. Not blocked by MODAL_BLOCKED or by a running script.
+class DialogRespondHandler : public IRequestHandler {
+public:
+    DialogRespondHandler(DzScriptServerPane* pane, int queueTimeoutSec);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+    int                 m_queueTimeoutSec;
+};
+
+// GET /dialog/rules: the auto-dismiss rules, switch state and recent
+// auto-clicks (dhu.2). Worker-thread snapshot; answers while Studio is blocked.
+class DialogRulesHandler : public IRequestHandler {
+public:
+    explicit DialogRulesHandler(DzScriptServerPane* pane);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+};
+
+// POST /dialog/rules {"title","button"} adds or replaces a rule;
+// DELETE /dialog/rules?title=... removes one. Neither can change the
+// auto-dismiss switch, and neither is blocked by an open dialog.
+class DialogRuleWriteHandler : public IRequestHandler {
+public:
+    DialogRuleWriteHandler(DzScriptServerPane* pane, int queueTimeoutSec, bool remove);
+    void handle(HttpContext& ctx) override;
+private:
+    DzScriptServerPane* m_pPane;
+    int                 m_queueTimeoutSec;
+    bool                m_remove;
 };

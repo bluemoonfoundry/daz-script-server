@@ -68,9 +68,14 @@ public:
     // the queue is at capacity or too many requests are tracked.
     // correlationId is the client's X-Correlation-Id (or a generated one);
     // it is echoed in every status/result/list record for this job.
+    // arrivedAt: epoch ms the HTTP request arrived (0 = now). queue_wait_ms
+    // counts from here, so time a submission spent waiting for the main
+    // thread before it was enqueued (Studio 4 scripts, every render) is
+    // included (dhu.3).
     SubmitResult        submit(const QString& scriptText, const QString& scriptFile,
                                const QString& reportFile, const QVariantMap& args,
-                               const QString& idPrefix, const QString& correlationId);
+                               const QString& idPrefix, const QString& correlationId,
+                               qint64 arrivedAt = 0);
 
     // Enqueue a render job. Same as submit() but tags the request as
     // REQUEST_TYPE_RENDER so cancel dispatch calls killRender() correctly.
@@ -80,7 +85,8 @@ public:
     // manager truncates it on submit and deletes it when the job expires.
     SubmitResult        submitRender(const QString& scriptText, const QString& idPrefix,
                                      const QString& correlationId,
-                                     const QString& frameReportFile = QString());
+                                     const QString& frameReportFile = QString(),
+                                     qint64 arrivedAt = 0);
 
     // Enqueue several render jobs all-or-nothing: capacity for every script
     // is checked and they are enqueued under one lock, so a full queue
@@ -90,7 +96,8 @@ public:
     // single rejected result carrying the error.
     QVector<SubmitResult> submitRenderBatch(const QStringList& scriptTexts,
                                             const QString& idPrefix,
-                                            const QString& correlationId);
+                                            const QString& correlationId,
+                                            qint64 arrivedAt = 0);
 
     // All five methods below are safe to call from HTTP threads. Studio 6 may
     // ingest report JSON here because QJsonDocument is reentrant. Studio 4
@@ -113,7 +120,7 @@ public:
     //
     // A job's artifacts are exactly its output manifest: outputs declared in
     // its report file ("output"/"manifest" events) plus, for render jobs, the
-    // output_path/output_paths its result returned. Each manifest entry has a
+    // output_path/output_paths/canvas_paths its result returned. Each manifest entry has a
     // stable "artifact_id" (its position) and a "url". Nothing outside the
     // manifest can be looked up, so no client-supplied path is ever opened.
     enum ArtifactLookup { ARTIFACT_FOUND, ARTIFACT_JOB_NOT_FOUND, ARTIFACT_NOT_DECLARED };
@@ -122,6 +129,9 @@ public:
     // Copy of the job's manifest entries and status; false if the job is unknown.
     bool artifactManifest(const std::string& requestId, QVariantList& outEntries,
                           QString& outStatus);
+    // How long the job waited, from HTTP arrival, before the main thread
+    // started it (startedAt - arrivedAt), or -1 if unknown or not started.
+    qint64 queueWaitMs(const QString& id) const;
 
     // ── Main-thread API ────────────────────────────────────────────────────
 
@@ -223,7 +233,7 @@ private:
         AsyncRequest()
             : status(REQUEST_QUEUED), requestType(REQUEST_TYPE_SCRIPT)
             , scriptExecuted(false), progress(0.0)
-            , submittedAt(0), startedAt(0), completedAt(0), reportOffset(0)
+            , submittedAt(0), arrivedAt(0), startedAt(0), completedAt(0), reportOffset(0)
             , logTotal(0), cancelRequested(0), cancelRequestedAt(0), staleAt(0)
             , lastActivityAt(0), progressSource(PROGRESS_NONE), ownsReportFile(false)
         {}
@@ -243,6 +253,8 @@ private:
         bool          scriptExecuted;
         double        progress;
         qint64        submittedAt;
+        // HTTP arrival (<= submittedAt); queue_wait_ms counts from here.
+        qint64        arrivedAt;
         qint64        startedAt;
         qint64        completedAt;
         qint64        reportOffset;

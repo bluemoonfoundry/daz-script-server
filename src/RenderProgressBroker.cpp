@@ -13,6 +13,14 @@ QString jsonEscape(const QString& s)
     const std::string escaped = JsonStd::escape(JsonStd::qstrToStd(s));
     return QString::fromUtf8(escaped.data(), static_cast<int>(escaped.size()));
 }
+
+// dhu.3: ",queue_wait_ms:N,exec_ms:M" for a render that started, else "".
+QString timingFields(int durationMs, qint64 queueWaitMs)
+{
+    if (queueWaitMs < 0) return QString();
+    return ",\"queue_wait_ms\":" + QString::number(queueWaitMs)
+         + ",\"exec_ms\":" + QString::number(durationMs);
+}
 }
 
 RenderProgressBroker::RenderProgressBroker() {}
@@ -76,7 +84,7 @@ void RenderProgressBroker::notifyProgress(const QString& requestId, int frame, i
 }
 
 void RenderProgressBroker::notifyCompleted(const QString& requestId, int durationMs,
-                                           const QStringList& outputFiles)
+                                           const QStringList& outputFiles, qint64 queueWaitMs)
 {
     QString outputPath;
     {
@@ -100,21 +108,23 @@ void RenderProgressBroker::notifyCompleted(const QString& requestId, int duratio
     QString data = "{\"request_id\":\"" + jsonEscape(requestId)
         + "\",\"output_path\":\"" + jsonEscape(outputPath)
         + "\",\"file_size_bytes\":" + QString::number(fileSize)
-        + ",\"duration_ms\":"      + QString::number(durationMs) + "}";
+        + ",\"duration_ms\":"      + QString::number(durationMs)
+        + timingFields(durationMs, queueWaitMs) + "}";
     QString event = makeEvent("complete", data);
 
     publishTerminal(requestId, event);
 }
 
 void RenderProgressBroker::notifyFailed(const QString& requestId, ErrorCode code,
-                                        const QString& error, int durationMs)
+                                        const QString& error, int durationMs, qint64 queueWaitMs)
 {
     // Same error fields as every other failure body (W11): error_code,
     // error, retryable.
     const std::string errFields = ErrorResponse::fields(code, JsonStd::qstrToStd(error));
     QString data = "{\"request_id\":\"" + jsonEscape(requestId) + "\","
         + QString::fromUtf8(errFields.data(), static_cast<int>(errFields.size()))
-        + ",\"duration_ms\":" + QString::number(durationMs) + "}";
+        + ",\"duration_ms\":" + QString::number(durationMs)
+        + timingFields(durationMs, queueWaitMs) + "}";
     QString event = makeEvent("error", data);
 
     publishTerminal(requestId, event);

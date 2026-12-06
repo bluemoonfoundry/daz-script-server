@@ -263,7 +263,57 @@ describe("DazRenderSettings canvases", () => {
     const fetchMock = stubSeq(true);
     const rs = new DazRenderSettings(new DazClient({ token: "" }));
     expect(await rs.removeCanvas("Canvas1")).toBe(true);
-    expect(scriptOf(fetchMock)).toContain('holder.findCanvasDefinition("Canvas1", false)');
+    // dhu.27: findCanvasDefinition(name, false) crashed Studio on a list holding
+    // a GC-freed entry, so removal looks the canvas up by index.
+    const script = scriptOf(fetchMock);
+    expect(script).toContain('__walkCanvases().byName["Canvas1"]');
+    expect(script).not.toContain("findCanvasDefinition");
+    expect(script).toContain("__unpinDeletedCanvases()");
+  });
+
+  it("every canvas script pins the canvases it touches (dhu.27)", async () => {
+    const cases: Array<[(rs: DazRenderSettings) => Promise<unknown>, unknown]> = [
+      [(rs) => rs.listCanvases(), []],
+      [(rs) => rs.addCanvas("D", "Depth"), { name: "D", canvasType: "Depth", index: 0 }],
+      [(rs) => rs.removeCanvas("D"), true],
+      [(rs) => rs.render(), { success: true, output_path: "x.png" }],
+    ];
+    for (const [call, value] of cases) {
+      const fetchMock = stubSeq(value);
+      await call(new DazRenderSettings(new DazClient({ token: "" })));
+      const script = scriptOf(fetchMock);
+      expect(script).toContain("__dazGlobal.__dazCanvasPins");
+      expect(script).not.toContain("globalThis.");
+      expect(script).toContain("__pinCanvas(");
+      expect(script).toContain("catch (e) { return false; }");
+      expect(script).not.toContain(", false)");
+      expect(script).not.toContain("clearCanvasDefinitions");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("creates a canvas only after checking the list for freed entries", async () => {
+    const fetchMock = stubSeq({ name: "D", canvasType: "Depth", index: 0 });
+    await new DazRenderSettings(new DazClient({ token: "" })).addCanvas("D", "Depth");
+    const script = scriptOf(fetchMock);
+    expect(script.indexOf(".dead) return")).toBeGreaterThan(-1);
+    expect(script.indexOf(".dead) return")).toBeLessThan(script.indexOf(".findCanvasDefinition("));
+  });
+
+  it("refuses a canvas list that holds a freed entry", async () => {
+    stubSeq({ dead_canvases: 2 });
+    await expect(new DazRenderSettings(new DazClient({ token: "" })).addCanvas("D", "Depth"))
+      .rejects.toThrow(/2 deleted canvas/);
+    vi.unstubAllGlobals();
+    stubSeq({ success: false, output_path: null, dead_canvases: 1 });
+    await expect(new DazRenderSettings(new DazClient({ token: "" })).render())
+      .rejects.toThrow(/1 deleted canvas/);
+  });
+
+  it("reports a canvas Studio does not create", async () => {
+    stubSeq({ create_failed: true });
+    await expect(new DazRenderSettings(new DazClient({ token: "" })).addCanvas("D", "Depth"))
+      .rejects.toThrow(/did not create canvas "D"/);
   });
 
   it("canvasOutputPaths() derives <dir>/<basename>_canvases/<basename>-<name>-<type>.exr per canvas", async () => {

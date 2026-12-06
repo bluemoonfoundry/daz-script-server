@@ -52,6 +52,7 @@ info:
     | `/scripts/register`, `DELETE /scripts/{id}` | Yes (overwrite / delete by name) |
     | `/scene/save-copy` | Yes (same output path is overwritten) |
     | `/geometry/frames` | Yes (read-only scene evaluation) |
+    | `/dialog/respond` | No: a retry can click the next dialog. Pass `title` so a retry against a different dialog is refused |
 
     ## Errors
 
@@ -62,7 +63,7 @@ info:
     job-result body with `error_code` `SCRIPT_ERROR`, `JOB_CANCELLED` or
     `JOB_STALE`. Branch on `error_code`, not on the message text.
 
-  version: 2.19.0
+  version: 2.20.0
   contact:
     name: Blue Moon Foundry
     url: https://github.com/bluemoonfoundry/daz-script-server/issues
@@ -93,6 +94,8 @@ tags:
     description: Authenticated downloads of the files a job declared
   - name: Scene
     description: Scene file I/O
+  - name: Dialog
+    description: Read and answer the Qt modal dialog DAZ Studio is blocked on
   - name: CompanionPlugins
     description: |
       Routes registered at runtime by optional companion plugins through
@@ -584,7 +587,9 @@ paths:
         A job's artifacts are its output manifest: outputs declared in its
         `reportFile` (`output` / `manifest` events) and, for render jobs, the
         `output_path` / `output_paths` the render wrote (failed renders declare
-        nothing). Each entry gets file metadata read at request time.
+        nothing). A `/render` with Iray canvases on also declares each canvas
+        EXR it wrote (`kind` `canvas`, `label` the canvas type such as `Depth`).
+        Each entry gets file metadata read at request time.
         Records expire with the job (1 hour TTL).
       operationId: listArtifacts
       security:
@@ -980,13 +985,16 @@ paths:
                   Frame boundary, animation renders (`event: progress`; frame N of M about to start):
                   `data: {"request_id":"rnd-1a2b3c4d","percent":25.00,"frame":2,"total_frames":8}`
                   Completion (`event: complete`):
-                  `data: {"request_id":"rnd-1a2b3c4d","output_path":"/path/render.png","file_size_bytes":123456,"duration_ms":9800}`
+                  `data: {"request_id":"rnd-1a2b3c4d","output_path":"/path/render.png","file_size_bytes":123456,"duration_ms":9800,"queue_wait_ms":40,"exec_ms":9800}`
                   `file_size_bytes` is the summed size of every file the job declared
                   (each frame of an animation render, whose `output_path` stays the
                   `{frame}` template).
                   Failure or cancellation (`event: error`; `error_code` is
                   `SCRIPT_ERROR` or `JOB_CANCELLED`, same fields as `ErrorResponse`):
-                  `data: {"request_id":"rnd-1a2b3c4d","error_code":"SCRIPT_ERROR","error":"...","retryable":false,"duration_ms":1200}`
+                  `data: {"request_id":"rnd-1a2b3c4d","error_code":"SCRIPT_ERROR","error":"...","retryable":false,"duration_ms":1200,"queue_wait_ms":40,"exec_ms":1200}`
+                  `queue_wait_ms` (submit request's arrival to start) and `exec_ms` (run time) are
+                  present when the render started; a render cancelled while queued has
+                  neither.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1192,6 +1200,230 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /dialog:
+    get:
+      tags: [Dialog]
+      summary: The modal dialog DAZ Studio is blocked on
+      description: |
+        Returns the modal dialog snapshot, the same object a `423 MODAL_BLOCKED`
+        body carries as `modal`, or `{"active": false}` when no dialog is open.
+        The snapshot is sampled on the main thread every 200 ms and served from
+        the worker thread, so this answers while Studio is stuck in the dialog.
+        Native OS dialogs (Windows file pickers, `#32770`) are not Qt widgets
+        and are never reported.
+      operationId: getDialog
+      security:
+        - apiToken: []
+        - bearerToken: []
+      responses:
+        '200':
+          description: 'Current dialog, or `{"active": false}`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /dialog/respond:
+    post:
+      tags: [Dialog]
+      summary: Click a button on the blocking modal dialog
+      description: |
+        Clicks the button labelled `button` on the open Qt modal dialog, so an
+        unattended job blocked on a prompt can continue. `button` must equal one
+        of the `buttons` labels from `GET /dialog` or a `423` body (trimmed,
+        mnemonic `&` removed) and match exactly one enabled button; otherwise
+        nothing is clicked. Pass `title` to click only if the dialog still has
+        that title, so a stale or retried request can't answer a different
+        prompt. Not refused with `423` and not held behind the script that
+        opened the dialog. The click is written to the server log and DAZ
+        Studio's log. The click runs in the main thread's next event-loop
+        pass, and the response comes once the button's handler has returned
+        (`click_returned: true`) or has opened a nested modal dialog
+        (`click_returned: false`), so a button that opens another prompt no
+        longer holds the request until that prompt closes; answer the nested
+        dialog with another `/dialog/respond`. The modal state is re-sampled
+        before the response and returned as `modal` (the `GET /dialog`
+        object), so `GET /dialog` and `/health` reflect the click at once:
+        inactive if it closed the dialog, or the nested or next dialog. A
+        handler still busy after 10 s without pumping events gets a 200 with
+        `click_returned: false` and `modal: null` (state unknown). If the
+        dialog closes or changes between the check and the click, nothing is
+        clicked and the answer is `409`.
+
+        Out of reach: native OS dialogs (`NO_MODAL_DIALOG`) and progress
+        dialogs while DzProgress is active (cancel renders with
+        `POST /render/{id}/cancel`).
+      operationId: respondToDialog
+      security:
+        - apiToken: []
+        - bearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DialogRespondRequest'
+      responses:
+        '200':
+          description: Button clicked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRespondResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            Nothing was clicked: no Qt modal dialog is open (`NO_MODAL_DIALOG`),
+            its title differs from `title` or it closed or changed before the
+            click ran (`DIALOG_CHANGED`, `detail` says which), or no single
+            enabled button has that label (`DIALOG_BUTTON_UNAVAILABLE`,
+            `detail` lists the buttons).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                error_code: DIALOG_BUTTON_UNAVAILABLE
+                error: "The open modal dialog has no single enabled button with that label; nothing was clicked"
+                retryable: false
+                detail: 'no button labelled "Ok"; buttons: Yes, No'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /dialog/rules:
+    get:
+      tags: [Dialog]
+      summary: Dialog auto-dismiss rules, switch state and recent auto-clicks
+      description: |
+        A rule is an exact dialog title plus one button label. While a person
+        has ticked "Auto-dismiss known dialogs using rules" in the
+        DazScriptServer pane (`enabled`), the server clicks a newly opened Qt
+        dialog whose title equals a rule's title, if exactly one visible,
+        enabled button has the rule's label, whenever the server is running.
+        Each dialog is considered once while it stays open (also after a
+        nested dialog it opened closes). Never clicked, whatever the rule: a
+        dialog whose message contains a protected word or that offers a
+        protected button (see POST). A rule that clicks 5 times within 10 s is
+        paused (`paused`) until re-added.
+        No route changes `enabled`. Known limit: a script run through
+        `/execute` or the package runner could still change it.
+
+        Rules are kept per DAZ Studio major version (`scope`), so DS4 and DS6
+        keep separate lists. `recent` holds the last 20 auto-clicks (not
+        persisted); `auto_dismissed` counts them since the plugin started.
+        Answers while Studio is blocked on a dialog.
+      operationId: getDialogRules
+      security:
+        - apiToken: []
+        - bearerToken: []
+      responses:
+        '200':
+          description: Rules and switch state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRules'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Dialog]
+      summary: Add or replace a dialog auto-dismiss rule
+      description: |
+        Saves "when a dialog titled `title` opens, click `button`". Copy both
+        from `GET /dialog`; matching is exact (after trimming). One rule per
+        title: a rule for a title that already has one replaces its button.
+        Refused for dialogs that can lose work: titles containing overwrite,
+        replace, missing, save, delete, discard, quit or exit, and the buttons
+        Don't Save, Discard, Replace, Overwrite, Delete, Yes to All and Replace
+        All. At most 50 rules. The response's `enabled` says whether rules fire
+        now; only a person can turn that on, in the pane. Not refused with
+        `423` while a dialog is open.
+      operationId: addDialogRule
+      security:
+        - apiToken: []
+        - bearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DialogRuleRequest'
+      responses:
+        '200':
+          description: Rule saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRuleAddResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: |
+            Rule refused: the dialog can lose work (`DIALOG_RULE_PROTECTED`,
+            `detail` names the matched word or button) or 50 rules exist
+            (`DIALOG_RULE_LIMIT`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Dialog]
+      summary: Remove a dialog auto-dismiss rule
+      operationId: removeDialogRule
+      security:
+        - apiToken: []
+        - bearerToken: []
+      parameters:
+        - name: title
+          in: query
+          required: true
+          description: The rule's exact title.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: "`removed` is false when no rule had that title"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DialogRuleRemoveResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
 components:
   securitySchemes:
     apiToken:
@@ -1280,11 +1512,12 @@ components:
           example: "C:/renders/out.png"
         width:
           type: integer
-          description: Render width in pixels
+          description: >-
+            Render width in pixels. A camera with "Use Local Dimensions" on is rendered at this size too: its "Pixel Size" is set for the render ("Constrain Proportions" off) and put back afterwards, and the job result reports it as `local_dimensions` (`camera`, `previous`, `applied`).
           example: 1920
         height:
           type: integer
-          description: Render height in pixels
+          description: Render height in pixels (see `width`)
           example: 1080
         camera:
           type: string
@@ -1341,7 +1574,8 @@ components:
         width:
           type: integer
           minimum: 1
-          description: Render width in pixels; must be given together with `height`
+          description: >-
+            Render width in pixels; must be given together with `height`. A camera with "Use Local Dimensions" on is rendered at this size too: its "Pixel Size" is set for the render ("Constrain Proportions" off) and put back afterwards, and the job result reports it as `local_dimensions` (`camera`, `previous`, `applied`).
           example: 1920
         height:
           type: integer
@@ -1365,6 +1599,169 @@ components:
           type: string
           description: Destination `.duf` path; overwritten if it exists
           example: "C:/backups/scene_v2.duf"
+
+    DialogState:
+      type: object
+      description: |
+        The modal dialog snapshot. `active: false` (and no other field) when
+        no Qt modal dialog is open.
+      required: [active]
+      properties:
+        active:
+          type: boolean
+        class_name:
+          type: string
+          description: Qt class of the dialog, e.g. `QMessageBox`
+        title:
+          type: string
+        message:
+          type: string
+          description: Visible label and text-box text, truncated
+        buttons:
+          type: array
+          items:
+            type: string
+          description: Visible button labels, trimmed, `&` removed; pass one to `POST /dialog/respond`
+        duration_ms:
+          type: integer
+          description: How long the dialog has been open
+
+    DialogRespondRequest:
+      type: object
+      required: [button]
+      properties:
+        button:
+          type: string
+          description: Exact label from the dialog's `buttons`
+          example: "Yes"
+        title:
+          type: string
+          description: Click only if the open dialog still has this exact title
+          example: "Save Changes?"
+
+    DialogRespondResponse:
+      type: object
+      required: [success, clicked, title, class_name, click_returned, modal]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        clicked:
+          type: string
+        title:
+          type: string
+        class_name:
+          type: string
+        click_returned:
+          type: boolean
+          description: |
+            True when the button's handler returned before the response.
+            False when it opened a nested modal (see `modal`) or was still
+            running when the server stopped waiting.
+        modal:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: |
+            The modal state right after the click, as `GET /dialog` returns
+            it (`{"active": false}` when no dialog is open). Null when the
+            click wasn't confirmed within 10 s.
+
+    DialogRule:
+      type: object
+      required: [title, button, added_at]
+      properties:
+        title:
+          type: string
+        button:
+          type: string
+        added_at:
+          type: string
+          format: date-time
+        paused:
+          type: boolean
+          description: |
+            True after the rule clicked 5 times within 10 s (a dialog that
+            reopens after every click); it no longer fires until re-added.
+            Only on `GET /dialog/rules`.
+
+    DialogAuditEntry:
+      type: object
+      required: [title, button, class_name, message, at]
+      properties:
+        title:
+          type: string
+        button:
+          type: string
+        class_name:
+          type: string
+        message:
+          type: string
+        at:
+          type: string
+          format: date-time
+
+    DialogRules:
+      type: object
+      required: [success, enabled, scope, rules, recent, auto_dismissed]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        enabled:
+          type: boolean
+          description: Auto-dismiss switch; set only in the DazScriptServer pane.
+        scope:
+          type: string
+          enum: [Studio4, Studio6]
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/DialogRule'
+        recent:
+          type: array
+          description: Last 20 auto-clicks, newest first.
+          items:
+            $ref: '#/components/schemas/DialogAuditEntry'
+        auto_dismissed:
+          type: integer
+
+    DialogRuleRequest:
+      type: object
+      required: [title, button]
+      properties:
+        title:
+          type: string
+          description: Exact dialog title; trimmed, at most 256 characters.
+          maxLength: 256
+        button:
+          type: string
+          description: Exact button label; trimmed, at most 256 characters.
+          maxLength: 256
+
+    DialogRuleAddResponse:
+      type: object
+      required: [success, rule, replaced, enabled]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        rule:
+          $ref: '#/components/schemas/DialogRule'
+        replaced:
+          type: boolean
+        enabled:
+          type: boolean
+
+    DialogRuleRemoveResponse:
+      type: object
+      required: [success, removed]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        removed:
+          type: boolean
 
     SaveCopyResponse:
       type: object
@@ -1412,9 +1809,12 @@ components:
       properties:
         width:
           type: integer
+          description: >-
+            Render width in pixels for every variant. A camera with "Use Local Dimensions" on is rendered at this size too: its "Pixel Size" is set for the render ("Constrain Proportions" off) and put back afterwards, and the job result reports it as `local_dimensions` (`camera`, `previous`, `applied`).
           example: 1920
         height:
           type: integer
+          description: Render height in pixels for every variant (see `width`)
           example: 1080
         camera:
           type: string
@@ -1478,6 +1878,24 @@ components:
         retryable:
           type: boolean
           description: Present only when `success` is false
+        queue_wait_ms:
+          type: integer
+          minimum: 0
+          description: |
+            Milliseconds from the HTTP request's arrival (for an async job or
+            render, its submit request) until the main thread started the
+            script: time spent behind other work, including any wait before
+            the job could be queued. Present once the script has started;
+            absent when the request failed before reaching the main thread,
+            or the async job was cancelled while queued.
+        exec_ms:
+          type: integer
+          minimum: 0
+          description: |
+            Milliseconds the script itself ran on the main thread. A large
+            `queue_wait_ms` with a small `exec_ms` means contention, not a
+            slow script. Present once the script has finished (for async jobs,
+            the same value as `duration_ms`).
         server_instance_id:
           type: string
         correlation_id:
@@ -1733,6 +2151,14 @@ components:
           $ref: '#/components/schemas/JobObservation'
         elapsed_ms:
           type: integer
+        queue_wait_ms:
+          type: integer
+          minimum: 0
+          description: Milliseconds from the submit request's arrival to main-thread start; present once the job has started
+        exec_ms:
+          type: integer
+          minimum: 0
+          description: Milliseconds the job ran on the main thread; present once it has finished
         queue_position:
           type: integer
           description: Only meaningful when `status` is `queued`
@@ -1875,7 +2301,7 @@ components:
           description: Download path, `/artifacts/{id}/{artifact_id}`
         kind:
           type: string
-          description: Declared kind; render jobs use `render` (/render) and `frame` (/render/animation)
+          description: Declared kind; render jobs use `render` (/render), `canvas` (an Iray canvas EXR from /render; `label` is its type, `metadata.canvas_name` its name) and `frame` (/render/animation)
         label:
           type: string
         metadata:
@@ -2035,8 +2461,8 @@ components:
           description: >-
             Non-sensitive summary of the active modal dialog when
             `main_thread_state` is `modal_blocked`; null otherwise. Full title,
-            message, and button labels are returned on authenticated `423`
-            responses.
+            message, and button labels are returned by authenticated
+            `GET /dialog` and on `423` responses.
           required: [active, class_name, duration_ms]
           properties:
             active:
@@ -2066,6 +2492,9 @@ components:
         success_rate_percent:
           type: number
           format: float
+        dialog_auto_dismissed:
+          type: integer
+          description: Dialogs clicked by an auto-dismiss rule since the plugin started (not persisted)
 
     CapabilitiesResponse:
       type: object
@@ -2328,6 +2757,11 @@ components:
             - ARTIFACT_UNAVAILABLE
             - IDEMPOTENCY_KEY_IN_FLIGHT
             - IDEMPOTENCY_KEY_REUSED
+            - NO_MODAL_DIALOG
+            - DIALOG_CHANGED
+            - DIALOG_BUTTON_UNAVAILABLE
+            - DIALOG_RULE_PROTECTED
+            - DIALOG_RULE_LIMIT
             - THUMBNAIL_UNSUPPORTED
             - BODY_TOO_LARGE
             - RATE_LIMIT_EXCEEDED
@@ -2452,7 +2886,10 @@ components:
             error: "DAZ Studio's main thread is busy; please retry shortly"
             retryable: true
     Locked:
-      description: DAZ Studio is blocked on a modal dialog waiting for user input
+      description: |
+        DAZ Studio is blocked on a modal dialog waiting for user input. The body
+        also carries `modal` (a `DialogState`: title, message, buttons); answer
+        it with `POST /dialog/respond`.
       content:
         application/json:
           schema:

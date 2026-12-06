@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from dazpy._scene_check import (CheckFinding, CheckReport, check_scene, frame_extent,
+from dazpy._scene_check import (CheckFinding, CheckReport, check_scene, findings_for_camera,
+                                frame_extent,
                                 framing_findings, gather_script, lighting_findings)
 from dazpy.math3 import Quat, Vec3
 
@@ -111,6 +112,28 @@ SCENE_ONLY = {"mode": 3, "mode_name": "Scene Only", "intensity": 1.0}
 
 def light(on=True, intensity=1.0, flux=None, visible=True, label="Spot"):
     return {"label": label, "on": on, "visible": visible, "intensity": intensity, "flux": flux}
+
+
+class CameraAspectTests(unittest.TestCase):
+    """A camera with local dimensions renders at its own Pixel Size (dhu.35)."""
+
+    def test_gather_script_reads_local_dimensions(self):
+        s = gather_script(["Cam"])
+        self.assertIn('findProperty("Local Dimensions")', s)
+        self.assertIn("aspect: _camAspect(c, ro.aspect)", s)
+
+    def test_camera_aspect_beats_render_settings(self):
+        # A box right of a square frame but inside a 16:9 one (depth ~400).
+        half_v = 400 * math.tan(FOV_65MM / 2)
+        box = [half_v * 1.3, 40, -10, half_v * 1.4, 60, 10]
+        data = {"aspect": 16 / 9, "figures": [fig(box)]}
+        wide = findings_for_camera(data, cam())
+        square = findings_for_camera(data, {**cam(), "aspect": 1.0})
+        self.assertNotIn("no_subject_in_frame", codes(wide))
+        self.assertEqual(codes(square), ["no_subject_in_frame"])
+        # An explicit resolution still wins over both.
+        self.assertNotIn("no_subject_in_frame",
+                         codes(findings_for_camera(data, {**cam(), "aspect": 1.0}, aspect=16 / 9)))
 
 
 class LightingTests(unittest.TestCase):

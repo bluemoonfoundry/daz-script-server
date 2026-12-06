@@ -86,7 +86,8 @@ void runOnMainThread(DzScriptServerPane* pane, Call* call)
     // DzScript::execute blocks forever on a lock the outer one holds. Hold it
     // until the script returns; it stays Pending, so its worker's queue
     // timeout still applies (29gd).
-    if (g_scriptDepth > 0 && call->state.fetchAndAddOrdered(0) == Pending) {
+    if (g_scriptDepth > 0 && !call->runsDuringScript
+        && call->state.fetchAndAddOrdered(0) == Pending) {
         Deferred d = { pane, call };
         g_deferred.append(d);
         return;

@@ -1,6 +1,6 @@
 # DazScript Server
 
-**Version 2.19.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
+**Version 2.20.0** | DAZ Studio 4.5+ | Daz Studio 6.26 | Windows & macOS
 
 [![Docs](https://img.shields.io/badge/docs-dazpy%20SDK-blue)](https://bluemoonfoundry.github.io/daz-script-server/)
 [![HTTP API](https://img.shields.io/badge/docs-HTTP%20API%20reference-blue)](https://bluemoonfoundry.github.io/daz-script-server/api-reference/)
@@ -82,7 +82,7 @@ Categories: fundamentals, character, animation, rendering, geometry, export, ml_
 ### Getting Started
 - [Quick Start](#-quick-start)
 - [Why This Exists](#why-this-exists)
-- [What's New in v2.19.0](#whats-new-in-v2190)
+- [What's New in v2.20.0](#whats-new-in-v2200)
 - [Earlier Releases](#earlier-releases)
 - [Requirements](#requirements)
 - [Getting the Plugin](#getting-the-plugin)
@@ -99,6 +99,7 @@ Categories: fundamentals, character, animation, rendering, geometry, export, ml_
 - [Cameras and Lights](#cameras-and-lights)
 - [Scene I/O and Timeline](#scene-io-and-timeline)
 - [Geometry](#geometry)
+- [Seating, Crowds and Render Culling](#seating-crowds-and-render-culling)
 - [Advanced: Batch, Undo, Async](#advanced-batch-undo-and-async)
 - [Error Handling](#error-handling)
 - [Testing dazpy](#testing-dazpy)
@@ -160,57 +161,68 @@ DAZ Studio is powerful for 3D content creation, but automation is limited to man
 
 ---
 
-## What's New in v2.19.0
+## What's New in v2.20.0
 
-### ↩️ Undo you can inspect
+### 🗨️ Unstick a blocked Studio
 
-`DazScene.undo_status()` tells you what Edit > Undo and Edit > Redo would
-do, and how many steps each way are on the stack. `undo_last()` and
-`redo_last()` take a step count and return the captions they stepped over.
+`GET /dialog` reads the Qt dialog Studio is blocked on, and
+`POST /dialog/respond` clicks one of its buttons by exact label (pass `title`
+to refuse the click if a different dialog has opened). Auto-dismiss rules
+(`/dialog/rules`: an exact title plus one button) answer known prompts
+unattended, but only while a person ticks the pane's "Auto-dismiss known
+dialogs using rules" box; dialogs that can lose work are refused.
 
 ```python
-from dazpy import DazScene
+from dazpy import DazClient
 
-scene = DazScene()
-print(scene.undo_status())        # UndoStatus(can_undo=True, undo_caption='Set Pose', undo_steps=4, ...)
-print(scene.undo_last(steps=2))   # ['Set Pose', 'Add Camera']
+client = DazClient()
+d = client.dialog()                  # {'active': True, 'title': 'Joint Limits', 'buttons': ['Yes', 'No'], ...}
+if d["active"]:
+    client.respond_to_dialog("No", title=d["title"])
 ```
 
-daz-ts 0.4.0 has the same (`undoStatus()`, `undoLast(steps)`), and its
-`undoLast()`/`redoLast()` work again: they called `App.getUndoStack()`,
-which DazScript doesn't have. `UndoGroup` in both SDKs now really records
-one undo step.
+A 423 from any request now raises `ModalBlockedError` carrying the dialog's
+`title` and `buttons`.
 
-### 🧱 Studio stuck? Requests say why
+### 🪑 Sit a figure on a chair, sofa or bed
 
-While Studio shows a modal dialog, requests fail at once with 423
-`MODAL_BLOCKED`, naming the dialog, instead of waiting out the timeout.
-A script that has held the main thread for 10 s or more makes new sync
-requests fail with 503 `STUDIO_BUSY`. `/health` reports
-`main_thread_state` (`ready`, `busy`, `modal_blocked`) and
-`script_running_ms`.
+`dazpy.seat.sit_on(scene, figure, prop)` finds the seat surface from the
+prop's geometry (not its bounding box), picks a spot on sofas and benches,
+turns and places the figure in its posed body's frame, and measures the
+result: pelvis gap, penetration into the seat, arm rests and floor.
+`include_clothing=True` checks what the figure wears too, and
+`drape_dforce=True` drapes dForce clothing over the seat with an animated
+lift.
+
+### 👥 Crowds
+
+The `crowd`, `impostor` and `crowd_scene` modules place background crowds:
+focus zones from the camera's depth of field, billboard cards and Iray
+impostor bakes, and `DzInstanceGroupNode` instancing with
+`orient_crowd()` to turn cards toward the camera.
 
 ### Also in this release
 
-- **Geometry frames:** `POST /geometry/frames` takes channel overrides
-  (`channels` + `values`, one row per override set) and `"vertices": false`
-  for bone origins only. dazpy and daz-ts support both.
-- **Material maps:** `property_values()` reports texture maps on color and
-  numeric channels (`MaterialProperty.map`), and `copy_from()` copies them
-  as one undoable "Copy Material" step.
-- **Fixes:** `/scene/save-copy` no longer overwrites the scene's own file;
-  `/render` and `/render/batch` return 400 for an unknown camera instead of
-  rendering from the current one; `load_morph` no longer reports successful
-  reverse deformations as failures.
+- **Timings:** script and job results carry `queue_wait_ms` and `exec_ms`,
+  so a slow call reads as main-thread contention or script runtime.
+- **Render:** `DazScene.cull_offscreen()` hides what the camera can't see for
+  one render; `GET /artifacts/{id}` lists the Iray canvas EXRs a render
+  wrote; explicit `width`/`height` beat a camera's local dimensions.
+- **dForce:** `get_dforce_settings()` / `set_dforce_settings()`, and
+  `run_dforce_simulation(memorized_pose=...)` takes effect.
+- **Fixes:** Iray canvases no longer crash Studio 6 when the script engine's
+  garbage collector frees one (dazpy, daz-ts and the plugin's `/render` pin
+  them); `/dialog/respond` no longer hangs when the button opens another
+  dialog.
 
-Plugin and dazpy 2.19.0 release with daz-ts 0.4.0. Full list:
-[`CHANGELOG.md`](CHANGELOG.md#2190---2026-12-02).
+Plugin and dazpy 2.20.0 release with daz-ts 0.4.1. Full list:
+[`CHANGELOG.md`](CHANGELOG.md#2200---2026-12-05).
 
 ---
 
 ## Earlier Releases
 
-Notes for v2.18.0 (dForce simulations report success; no clear-simulation dialog) and earlier are in [`CHANGELOG.md`](CHANGELOG.md).
+Notes for v2.19.0 (inspectable undo; 423 `MODAL_BLOCKED` and `/health` main-thread state), v2.18.0 and earlier are in [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -653,6 +665,48 @@ print(geo.material_group_names())
 
 ---
 
+### Seating, Crowds and Render Culling
+
+```python
+from dazpy import DazClient, DazScene, crowd, crowd_scene, impostor, seat
+from dazpy.math3 import Vec3
+
+client = DazClient()
+scene = DazScene(client)
+
+# Seat a figure that is already in a sitting pose: finds the seat surface from
+# the prop's geometry, turns and places the figure, then measures the fit.
+result = seat.sit_on(scene, "Genesis 9", "Sofa", include_clothing=True)
+print(result.fit.passed, result.fit.pelvis_gap, result.fit.penetration)
+# drape_dforce=True also drapes dForce clothing over the seat (animated lift).
+
+# Background crowd: bake a figure into a camera-facing card, scatter points in
+# the camera's blurred zone, and instance the card there.
+bake = impostor.bake_impostor(client, "Extra 1", "C:/renders/impostors", make_cards=True)
+card = next(iter(bake.cards.values())).label
+zones = crowd.focus_zones(Vec3(0, 160, 1000), Vec3(0, 160, 0),
+                          focal_length=85, f_stop=2.8, focal_distance=500)
+points = crowd.scatter(crowd.Region.box(-800, -2000, 800, 200), min_spacing=60, seed=7)
+_, blurred = zones.split(points)
+members = [crowd_scene.CrowdMember(x, z) for x, z in blurred]
+crowd_scene.build_instanced_crowd(client, [card], members, label="Crowd", yaw_jitter_deg=10)
+crowd_scene.orient_crowd(client, "Crowd", camera_xz=(0, 1000))   # again after moving the camera
+
+# Hide what the camera can't see for one render, then put it back.
+cull = scene.cull_offscreen("Camera 1", margin=0.2)
+try:
+    ...  # render
+finally:
+    scene.restore_culled(cull.token)
+
+# dForce Simulation Settings pane, by property name or label
+scene.set_dforce_settings({"Frames To Simulate": "Animated (Custom)", "Simulation Range": (0, 30)})
+print(scene.get_dforce_settings()["Subframes"])
+```
+
+The API reference covers `seat`, `crowd`, `crowd_scene` and `impostor` in
+full ([docs/api](docs/api/index.rst)).
+
 ### Advanced: Batch, Undo, and Async
 
 #### Undo Groups
@@ -1018,11 +1072,11 @@ All endpoints except `/status`, `/health`, and `/metrics` require authentication
 | `401` | Unauthorized (missing or invalid token) |
 | `403` | Forbidden (IP not whitelisted) |
 | `404` | Not Found (unknown script, request, route or artifact) |
-| `409` | Conflict (`Idempotency-Key` still in flight) |
+| `409` | Conflict (`Idempotency-Key` still in flight; `/dialog/respond` refused: no dialog, title changed, no such button; `/dialog/rules` refused: protected dialog or rule limit) |
 | `410` | Gone (declared artifact file deleted) |
 | `413` | Payload Too Large (request body exceeds limit) |
 | `422` | Unprocessable (`Idempotency-Key` reused with a different body) |
-| `423` | Locked (`MODAL_BLOCKED`: Studio shows a modal dialog waiting for input) |
+| `423` | Locked (`MODAL_BLOCKED`: Studio shows a modal dialog waiting for input; answer it with `POST /dialog/respond`) |
 | `429` | Too Many Requests (concurrent or rate limit exceeded) |
 | `503` | Service Unavailable (`STUDIO_BUSY`: main thread busy, or job queue full) |
 
@@ -1052,7 +1106,7 @@ All endpoints except `/status`, `/health`, and `/metrics` require authentication
 ```json
 {
   "status": "ok",
-  "version": "2.19.0",
+  "version": "2.20.0",
   "running": true,
   "auth_enabled": true,
   "active_requests": 0,
@@ -1158,6 +1212,101 @@ auth, not rate limited)
 
 ---
 
+### `GET /dialog` and `POST /dialog/respond`
+
+**Purpose:** See and answer the modal dialog Studio is blocked on, so an
+unattended job doesn't hang on a prompt
+**Authentication:** Required
+
+`GET /dialog` returns the same snapshot a `423 MODAL_BLOCKED` body carries as
+`modal`, or `{"active": false}`:
+
+```json
+{ "active": true, "class_name": "QMessageBox", "title": "Save Changes?",
+  "message": "Save the scene?", "buttons": ["Yes", "No", "Cancel"], "duration_ms": 1830 }
+```
+
+`POST /dialog/respond` clicks one of those buttons:
+
+```bash
+curl -X POST http://127.0.0.1:18811/dialog/respond -H "X-API-Token: $TOKEN"      -d '{"button": "No", "title": "Save Changes?"}'
+# {"success": true, "clicked": "No", "title": "Save Changes?", "class_name": "QMessageBox"}
+```
+
+- `button` must equal one label from `buttons` and match exactly one enabled
+  button. `title` is optional: with it, the click happens only if the open
+  dialog still has that title.
+- Nothing is clicked on a 409: `NO_MODAL_DIALOG`, `DIALOG_CHANGED` (`detail`
+  names the open dialog) or `DIALOG_BUTTON_UNAVAILABLE` (`detail` lists the
+  buttons).
+- Neither route is refused with 423, and the click isn't held back behind the
+  script that opened the dialog. Each click is logged to the server pane and
+  to Studio's `log.txt`. The dialog state is re-read before the response,
+  so `GET /dialog` and `/health` show the result at once (or the next
+  dialog, if the click opened one).
+- Only Qt dialogs are reachable. Native OS dialogs, such as Windows file
+  pickers, aren't Qt widgets: they never cause a 423 and can't be answered.
+  Progress dialogs aren't answered either (cancel a render with
+  `POST /render/{id}/cancel`).
+
+dazpy (needs plugin 2.20.0 or later): `client.dialog()`, `client.respond_to_dialog("No", title="Save Changes?")`,
+and a 423 raises `ModalBlockedError` with `.modal`, `.title` and `.buttons`.
+
+---
+
+### `GET`, `POST`, `DELETE /dialog/rules`
+
+**Purpose:** Let a dialog that keeps interrupting an agent be answered
+automatically: "when a dialog titled X opens, click Y"
+**Authentication:** Required
+
+```bash
+curl -X POST http://127.0.0.1:18811/dialog/rules -H "X-API-Token: $TOKEN" \
+     -d '{"title": "Joint Limits", "button": "No"}'
+# {"success": true, "rule": {"title": "Joint Limits", "button": "No", "added_at": "..."},
+#  "replaced": false, "enabled": false}
+curl "http://127.0.0.1:18811/dialog/rules" -H "X-API-Token: $TOKEN"
+# {"success": true, "enabled": false, "scope": "Studio6", "rules": [...], "recent": [...], "auto_dismissed": 0}
+curl -X DELETE "http://127.0.0.1:18811/dialog/rules?title=Joint%20Limits" -H "X-API-Token: $TOKEN"
+# {"success": true, "removed": true}
+```
+
+- **Nothing is clicked until a person turns it on.** Rules fire only while
+  "Auto-dismiss known dialogs using rules" is ticked in the DazScriptServer
+  pane (`enabled`). It starts unticked and no route changes it. Known limit:
+  a script run through `/execute` or the package runner could still change
+  it (such a script could also click any dialog itself).
+- When ticked, a newly opened Qt dialog is clicked if its title equals a
+  rule's title exactly (after trimming; no partial or case-insensitive
+  match) and exactly one visible, enabled button has the rule's label. This
+  happens whenever the server is running, including for dialogs you open
+  yourself. Each dialog is considered once, when it opens.
+- Copy `title` and `button` from `GET /dialog`. One rule per title; adding a
+  rule for the same title replaces its button. At most 50 rules
+  (`409 DIALOG_RULE_LIMIT`); `title` and `button` at most 256 characters
+  each after trimming (`400 INVALID_FIELD`).
+- Dialogs that can lose work can't get a rule (`409 DIALOG_RULE_PROTECTED`):
+  titles containing overwrite, replace, missing, save, delete, discard, quit
+  or exit, and the buttons Don't Save, Discard, Replace, Overwrite, Delete,
+  Yes to All and Replace All. These are checked again before every click,
+  and a dialog is also never clicked if its message contains one of those
+  words or it offers one of those buttons, so a rule on a generic title
+  ("DAZ Studio") can't answer a save prompt.
+- Each dialog is considered once while it stays open, also after a nested
+  dialog it opened closes. A rule that clicks 5 times within 10 s (a dialog
+  that reopens after every click) is paused and reported as `paused` until
+  you add it again.
+- Every auto-click is logged to the pane and `log.txt`, counted in
+  `/metrics` as `dialog_auto_dismissed`, and kept in `recent` (last 20).
+- Rules and the switch are saved per DAZ Studio major version (`scope`), so
+  DS4 and DS6 keep separate lists; named instances share their version's
+  list. Settings export/import leaves them out.
+
+dazpy (needs plugin 2.20.0 or later): `client.dialog_rules()`, `client.add_dialog_rule("Joint Limits", "No")`,
+`client.remove_dialog_rule("Joint Limits")`.
+
+---
+
 ### Request identity, idempotency and errors
 
 MCP servers and other automated clients retry after timeouts and DAZ Studio
@@ -1227,6 +1376,7 @@ observed. Property edits made by hand in the DAZ UI are not counted.
 | `POST /scripts/register`, `DELETE /scripts/{id}` | Yes (overwrite or delete by name) |
 | `POST /scene/save-copy` | Yes (overwrites the same output path) |
 | `POST /geometry/frames` | Yes (read-only evaluation) |
+| `POST /dialog/respond` | **No.** A retry can click the next dialog. Pass `title` so it can't |
 
 **One error format.** Every failure has the same envelope:
 
@@ -1295,7 +1445,9 @@ observed. Property edits made by hand in the DAZ UI are not counted.
   "result": 42,
   "output": ["line 1", "line 2"],
   "error": null,
-  "request_id": "a3f2b891"
+  "request_id": "a3f2b891",
+  "queue_wait_ms": 3,
+  "exec_ms": 12
 }
 ```
 
@@ -1308,6 +1460,8 @@ observed. Property edits made by hand in the DAZ UI are not counted.
 | `output` | Lines printed via `print()` (max 10,000) |
 | `error` | Error message with line number, or `null` |
 | `request_id` | Unique 8-character ID for log correlation |
+| `queue_wait_ms` | Milliseconds from the request's arrival until Studio's main thread started the script (time spent waiting behind other work) |
+| `exec_ms` | Milliseconds the script ran. A large `queue_wait_ms` with a small `exec_ms` means contention, not a slow script |
 
 **Processing Order:**
 1. Concurrent limit check
@@ -1621,10 +1775,16 @@ with `phase: "done"`.
   "error": null,
   "request_id": "a3f2b891",
   "duration_ms": 45230,
+  "queue_wait_ms": 120,
+  "exec_ms": 45100,
   "completed_at": "2026-04-09T10:15:47",
   "status": "completed"
 }
 ```
+
+`queue_wait_ms` runs from the submit request's arrival until the job started
+and `exec_ms` is how long it ran (also on `/requests/{id}/status` once the job
+has started). A job cancelled while queued has neither.
 
 Completed, failed, and cancelled results also include `observation`. The log
 tail is capped at the newest 100 entries; `log_total` and `log_truncated` make
@@ -1731,6 +1891,11 @@ Lists the job's artifacts with file metadata read at request time:
   ]
 }
 ```
+
+A `/render` (or `/render/batch` variant) with Iray canvases on also lists each
+canvas EXR it wrote, `<dir>/<base>_canvases/<base>-<name>-<type>.exr`, with
+`kind` `canvas`, `label` the canvas type (such as `Depth` or `Normal`) and
+`metadata.canvas_name` its name.
 
 `available` is false (and `size` null) when the declared path is missing, is a
 directory, or is not absolute. `thumbnail_supported` says whether `?thumbnail`

@@ -828,14 +828,64 @@ class TestDazRenderSettingsScriptGeneration(unittest.TestCase):
         with self.assertRaises(RenderError):
             rs.add_canvas("Foo", "Beauty")
 
-    def test_remove_canvas_uses_find_canvas_definition_no_create(self):
+    def test_remove_canvas_finds_by_walking_the_list(self):
+        # dhu.27: findCanvasDefinition(name, false) crashed Studio on a list
+        # holding a GC-freed entry, so removal looks the canvas up by index.
         rs, client = self._make_render(True)
         result = rs.remove_canvas("Canvas1")
         self.assertTrue(result)
         script = client.execute.call_args[0][0]
-        self.assertIn("findCanvasDefinition(\"Canvas1\", false)", script)
+        self.assertIn('__walkCanvases().byName["Canvas1"]', script)
+        self.assertNotIn("findCanvasDefinition", script)
         self.assertIn("removeCanvasDefinition", script)
+        self.assertIn("__unpinDeletedCanvases()", script)
         self.assertIn(".refresh()", script)
+
+    def test_canvas_scripts_pin_every_canvas_they_touch(self):
+        # dhu.27: Studio 6's script GC frees a canvas a script held; the pin
+        # list in the persistent engine keeps them alive.
+        calls = [
+            (lambda rs: rs.list_canvases(), []),
+            (lambda rs: rs.add_canvas("D", "Depth"), {"name": "D", "canvas_type": "Depth", "index": 0}),
+            (lambda rs: rs.remove_canvas("D"), True),
+            (lambda rs: rs.render(), {"success": True, "output_path": "x.png"}),
+        ]
+        for call, value in calls:
+            rs, client = self._make_render(value)
+            call(rs)
+            script = client.execute.call_args[0][0]
+            self.assertIn("__dazGlobal.__dazCanvasPins", script)
+            self.assertIn("__pinCanvas(", script)
+            # Studio 4 throws reading a deleted canvas pin's name; Studio 6 reads undefined.
+            self.assertIn("catch (e) { return false; }", script)
+            self.assertNotIn(", false)", script)
+            self.assertNotIn("clearCanvasDefinitions", script)
+
+    def test_creation_waits_for_a_clean_list(self):
+        for call, value in (
+            (lambda rs: rs.add_canvas("D", "Depth"), {"name": "D", "canvas_type": "Depth", "index": 0}),
+            (lambda rs: rs.render(), {"success": True, "output_path": "x.png"}),
+        ):
+            rs, client = self._make_render(value)
+            call(rs)
+            script = client.execute.call_args[0][0]
+            self.assertLess(script.index(".dead) return"), script.index(".findCanvasDefinition("))
+
+    def test_a_freed_canvas_entry_is_refused(self):
+        from dazpy.exceptions import RenderError
+        for call in (lambda rs: rs.add_canvas("D", "Depth"), lambda rs: rs.render()):
+            rs, client = self._make_render({"dead_canvases": 2})
+            with self.assertRaisesRegex(RenderError, "2 deleted canvas"):
+                call(rs)
+
+    def test_a_canvas_studio_does_not_create_is_reported(self):
+        from dazpy.exceptions import RenderError
+        rs, client = self._make_render({"create_failed": True})
+        with self.assertRaisesRegex(RenderError, "did not create canvas 'D'"):
+            rs.add_canvas("D", "Depth")
+        rs, client = self._make_render({"beauty_canvas_failed": True})
+        with self.assertRaisesRegex(RenderError, "Beauty canvas"):
+            rs.render()
 
     def test_remove_canvas_returns_false_when_missing(self):
         rs, client = self._make_render(False)

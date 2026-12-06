@@ -759,3 +759,62 @@ class TestAsyncScriptRegistryAndGeometry:
         mock_http.post.return_value = resp
         await client.export_geometry_frames([0], timeout=90)
         assert mock_http.post.call_args.kwargs["timeout"] == 90
+
+
+class TestAsyncDialog:
+    """GET /dialog, POST /dialog/respond (dhu.1)."""
+
+    @pytest.mark.asyncio
+    async def test_dialog(self):
+        client, mock_http = _client_with_mock_http()
+        mock_http.get.return_value = _mock_resp(json_data={"active": False})
+        assert await client.dialog() == {"active": False}
+        assert mock_http.get.call_args.args[0] == "http://127.0.0.1:18811/dialog"
+
+    @pytest.mark.asyncio
+    async def test_respond_to_dialog(self):
+        client, mock_http = _client_with_mock_http()
+        mock_http.post.return_value = _mock_resp(json_data={"success": True, "clicked": "Yes"})
+        assert (await client.respond_to_dialog("Yes", title="Save Changes?"))["clicked"] == "Yes"
+        assert mock_http.post.call_args.args[0] == "http://127.0.0.1:18811/dialog/respond"
+        assert mock_http.post.call_args.kwargs["json"] == {"button": "Yes", "title": "Save Changes?"}
+
+    @pytest.mark.asyncio
+    async def test_dialog_rules(self):
+        client, mock_http = _client_with_mock_http()
+        mock_http.get.return_value = _mock_resp(json_data={"success": True, "rules": []})
+        assert (await client.dialog_rules())["rules"] == []
+        assert mock_http.get.call_args.args[0] == "http://127.0.0.1:18811/dialog/rules"
+
+    @pytest.mark.asyncio
+    async def test_add_dialog_rule(self):
+        client, mock_http = _client_with_mock_http()
+        mock_http.post.return_value = _mock_resp(json_data={"success": True, "enabled": True})
+        assert (await client.add_dialog_rule(" Joint Limits ", "No"))["enabled"] is True
+        assert mock_http.post.call_args.args[0] == "http://127.0.0.1:18811/dialog/rules"
+        assert mock_http.post.call_args.kwargs["json"] == {"title": "Joint Limits", "button": "No"}
+
+    @pytest.mark.asyncio
+    async def test_add_dialog_rule_empty_raises(self):
+        client, mock_http = _client_with_mock_http()
+        with pytest.raises(ValueError):
+            await client.add_dialog_rule("Joint Limits", "")
+        mock_http.post.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_remove_dialog_rule(self):
+        client, mock_http = _client_with_mock_http()
+        mock_http.delete.return_value = _mock_resp(json_data={"success": True, "removed": False})
+        assert (await client.remove_dialog_rule("A & B?"))["removed"] is False
+        assert mock_http.delete.call_args.args[0] == "http://127.0.0.1:18811/dialog/rules?title=A%20%26%20B%3F"
+
+    @pytest.mark.asyncio
+    async def test_423_maps_to_modal_blocked_error(self):
+        client, mock_http = _client_with_mock_http()
+        modal = {"active": True, "title": "Oops", "buttons": ["OK"]}
+        mock_http.post.return_value = _mock_resp(status_code=423, json_data={
+            "success": False, "error_code": "MODAL_BLOCKED", "error": "blocked",
+            "retryable": False, "modal": modal})
+        with pytest.raises(exceptions.ModalBlockedError) as excinfo:
+            await client.execute("1;")
+        assert excinfo.value.buttons == ["OK"]

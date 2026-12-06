@@ -954,3 +954,125 @@ class TestAuthenticationErrorFields(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDialog(unittest.TestCase):
+    """GET /dialog, POST /dialog/respond, and 423 -> ModalBlockedError (dhu.1)."""
+
+    MODAL = {"active": True, "class_name": "QMessageBox", "title": "Save Changes?",
+             "message": "Save the scene?", "buttons": ["Yes", "No", "Cancel"], "duration_ms": 900}
+
+    def _client(self, status_code=200, json_data=None):
+        client, _ = sync_client()
+        response = MagicMock(status_code=status_code, headers={})
+        response.json.return_value = json_data if json_data is not None else {}
+        response.text = json.dumps(json_data or {})
+        client._session.get.return_value = response
+        client._session.post.return_value = response
+        return client
+
+    def test_dialog_returns_snapshot(self):
+        client = self._client(json_data=self.MODAL)
+        self.assertEqual(client.dialog(), self.MODAL)
+        self.assertEqual(client._session.get.call_args.args[0], "http://127.0.0.1:18811/dialog")
+
+    def test_dialog_inactive(self):
+        self.assertEqual(self._client(json_data={"active": False}).dialog(), {"active": False})
+
+    def test_respond_posts_button_only(self):
+        ok = {"success": True, "clicked": "No", "title": "Save Changes?", "class_name": "QMessageBox"}
+        client = self._client(json_data=ok)
+        self.assertEqual(client.respond_to_dialog("No"), ok)
+        call = client._session.post.call_args
+        self.assertEqual(call.args[0], "http://127.0.0.1:18811/dialog/respond")
+        self.assertEqual(call.kwargs["json"], {"button": "No"})
+
+    def test_respond_sends_title_guard(self):
+        client = self._client(json_data={"success": True})
+        client.respond_to_dialog("Yes", title="Save Changes?")
+        self.assertEqual(client._session.post.call_args.kwargs["json"],
+                         {"button": "Yes", "title": "Save Changes?"})
+
+    def test_respond_rejects_empty_button(self):
+        client = self._client()
+        with self.assertRaises(ValueError):
+            client.respond_to_dialog("  ")
+        client._session.post.assert_not_called()
+
+    def test_respond_refusal_raises_server_response_error(self):
+        body = {"success": False, "error_code": "DIALOG_BUTTON_UNAVAILABLE", "error": "no",
+                "retryable": False, "detail": 'no button labelled "Ok"; buttons: Yes, No'}
+        client = self._client(status_code=409, json_data=body)
+        with self.assertRaises(exceptions.ServerResponseError) as ctx:
+            client.respond_to_dialog("Ok")
+        self.assertEqual(ctx.exception.error_code, "DIALOG_BUTTON_UNAVAILABLE")
+        self.assertIn("buttons: Yes, No", ctx.exception.detail)
+        self.assertNotIsInstance(ctx.exception, exceptions.ModalBlockedError)
+
+    # ── dialog auto-dismiss rules (dhu.2) ──
+
+    def test_dialog_rules_get(self):
+        body = {"success": True, "enabled": False, "scope": "Studio6", "rules": [],
+                "recent": [], "auto_dismissed": 0}
+        client = self._client(json_data=body)
+        self.assertEqual(client.dialog_rules(), body)
+        self.assertEqual(client._session.get.call_args.args[0], "http://127.0.0.1:18811/dialog/rules")
+
+    def test_add_dialog_rule_posts_stripped(self):
+        client = self._client(json_data={"success": True, "enabled": False})
+        client.add_dialog_rule(" Joint Limits ", " No ")
+        call = client._session.post.call_args
+        self.assertEqual(call.args[0], "http://127.0.0.1:18811/dialog/rules")
+        self.assertEqual(call.kwargs["json"], {"title": "Joint Limits", "button": "No"})
+
+    def test_add_dialog_rule_empty_raises(self):
+        client = self._client()
+        for title, button in (("", "No"), ("Joint Limits", "  ")):
+            with self.assertRaises(ValueError):
+                client.add_dialog_rule(title, button)
+        client._session.post.assert_not_called()
+
+    def test_remove_dialog_rule_encodes_title(self):
+        client = self._client(json_data={"success": True, "removed": True})
+        client._session.delete.return_value = client._session.get.return_value
+        self.assertEqual(client.remove_dialog_rule("A & B?"), {"success": True, "removed": True})
+        self.assertEqual(client._session.delete.call_args.args[0],
+                         "http://127.0.0.1:18811/dialog/rules?title=A%20%26%20B%3F")
+
+    def test_remove_dialog_rule_empty_raises(self):
+        client = self._client()
+        with self.assertRaises(ValueError):
+            client.remove_dialog_rule(" ")
+        client._session.delete.assert_not_called()
+
+    def test_add_dialog_rule_protected_maps_409(self):
+        body = {"success": False, "error_code": "DIALOG_RULE_PROTECTED", "error": "no",
+                "retryable": False, "detail": 'title contains "overwrite"'}
+        client = self._client(status_code=409, json_data=body)
+        with self.assertRaises(exceptions.ServerResponseError) as ctx:
+            client.add_dialog_rule("Overwrite?", "No")
+        self.assertEqual(ctx.exception.error_code, "DIALOG_RULE_PROTECTED")
+
+    def test_423_raises_modal_blocked_error_with_snapshot(self):
+        body = {"success": False, "error_code": "MODAL_BLOCKED",
+                "error": "DAZ Studio is blocked on a modal dialog waiting for user input: Save Changes?",
+                "retryable": False, "modal": self.MODAL}
+        client = self._client(status_code=423, json_data=body)
+        with self.assertRaises(exceptions.ModalBlockedError) as ctx:
+            client.execute("1;")
+        err = ctx.exception
+        self.assertIsInstance(err, exceptions.ServerResponseError)
+        self.assertEqual(err.status_code, 423)
+        self.assertEqual(err.error_code, "MODAL_BLOCKED")
+        self.assertEqual(err.modal, self.MODAL)
+        self.assertEqual(err.buttons, ["Yes", "No", "Cancel"])
+        self.assertEqual(err.title, "Save Changes?")
+        self.assertFalse(err.retryable)
+
+    def test_423_without_modal_field_still_typed(self):
+        body = {"success": False, "error_code": "MODAL_BLOCKED", "error": "blocked", "retryable": False}
+        client = self._client(status_code=423, json_data=body)
+        with self.assertRaises(exceptions.ModalBlockedError) as ctx:
+            client.execute("1;")
+        self.assertEqual(ctx.exception.modal, {})
+        self.assertEqual(ctx.exception.buttons, [])

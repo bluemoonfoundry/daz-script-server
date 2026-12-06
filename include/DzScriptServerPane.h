@@ -17,6 +17,7 @@
 #include <QtCore/qtimer.h>
 #include <QtCore/qmetatype.h>
 #include <QtCore/qpointer.h>
+#include <QtCore/qsemaphore.h>
 #if DAZ_SDK_MAJOR_VERSION >= 6
 // These widget classes moved from QtGui to QtWidgets in Qt5/6.
 #include <QtWidgets/qspinbox.h>
@@ -26,6 +27,7 @@
 #include <QtWidgets/qtextedit.h>
 #include <QtWidgets/qcheckbox.h>
 #include <QtWidgets/qgroupbox.h>
+#include <QtWidgets/qlistwidget.h>
 #else
 #include <QtGui/qspinbox.h>
 #include <QtGui/qlineedit.h>
@@ -34,6 +36,7 @@
 #include <QtGui/qtextedit.h>
 #include <QtGui/qcheckbox.h>
 #include <QtGui/qgroupbox.h>
+#include <QtGui/qlistwidget.h>
 #endif
 
 #include "AuthenticationService.h"
@@ -43,6 +46,7 @@
 #include "ScriptRegistry.h"
 #include "PluginRouteRegistry.h"
 #include "MetricsCollector.h"
+#include "DialogRules.h"
 #include "RequestHandler.h"
 #include "AsyncRequestManager.h"
 #include "IdempotencyCache.h"
@@ -117,7 +121,7 @@ public slots:
 	// Returns HttpResult (status, jsonBody) so handlers can set the correct HTTP status code.
 	Q_INVOKABLE HttpResult handleExecuteRequest(const QByteArray& jsonBody, const QByteArray& clientIP, qint64 acceptedAtMs);
 	Q_INVOKABLE HttpResult handleRegisterScript(const QByteArray& jsonBody, const QByteArray& clientIP);
-	Q_INVOKABLE HttpResult handleRegistryExecuteRequest(const QByteArray& scriptText, const QByteArray& scriptId, const QByteArray& requestBody, const QByteArray& clientIP);
+	Q_INVOKABLE HttpResult handleRegistryExecuteRequest(const QByteArray& scriptText, const QByteArray& scriptId, const QByteArray& requestBody, const QByteArray& clientIP, qint64 acceptedAtMs);
 
 	// On Studio 6 these are called directly from HTTP workers and use only local,
 	// reentrant Qt Core values plus mutex-protected services. Studio 4 routes them
@@ -128,25 +132,63 @@ public slots:
 	Q_INVOKABLE HttpResult handleAsyncExecuteEnqueue(const QByteArray& jsonBody,
 	                                                const QByteArray& clientIP,
 	                                                int maxScriptLengthKB,
-	                                                const QByteArray& correlationId);
+	                                                const QByteArray& correlationId,
+	                                                qint64 arrivedAtMs);
 	Q_INVOKABLE HttpResult handleAsyncScriptEnqueue(const QByteArray& scriptBytes,
 	                                                const QByteArray& scriptIdBytes,
 	                                                const QByteArray& bodyBytes,
-	                                                const QByteArray& correlationId);
+	                                                const QByteArray& correlationId,
+	                                                qint64 arrivedAtMs);
 
 	// Render enqueue still builds Daz/Qt render work on the main thread.
 	Q_INVOKABLE HttpResult handleAsyncRenderEnqueue(const QByteArray& jsonBody,
-	                                               const QByteArray& correlationId);
+	                                               const QByteArray& correlationId, qint64 arrivedAtMs);
 	Q_INVOKABLE HttpResult handleAsyncRenderBatchEnqueue(const QByteArray& jsonBody,
-	                                                    const QByteArray& correlationId);
+	                                                    const QByteArray& correlationId, qint64 arrivedAtMs);
 	Q_INVOKABLE HttpResult handleAsyncRenderAnimationEnqueue(const QByteArray& jsonBody,
-	                                                        const QByteArray& correlationId);
+	                                                        const QByteArray& correlationId, qint64 arrivedAtMs);
 	// Main thread. False only when the scene has no camera with this label;
 	// a pre-flight script that fails to run lets the job through (s2uz).
 	bool renderCameraExists(const QString& camera);
 
 	// Scene I/O helpers — called on the main thread through callOnMainThread().
 	Q_INVOKABLE HttpResult handleSaveCopy(const QByteArray& jsonBody);
+
+	// POST /dialog/respond (0d4). The click runs in its own event-loop pass,
+	// not inside the HTTP call: a button whose handler opens another modal
+	// doesn't return until that one closes, and the request would wait for
+	// it. handleDialogRespond() validates and queues the click; the worker
+	// then waits on `done` until the handler has returned or is pumping a
+	// nested event loop (a nested modal), and answers with `result`.
+	// Created by the worker, shared with the main thread. (Outside the
+	// slots section: Qt4's moc refuses a struct there.)
+public:
+	struct DialogClick {
+		DialogClick() : queued(false), finished(0) {}
+		bool       queued;     // main thread sets before the HTTP call returns
+		QAtomicInt finished;   // 0 -> 1 once, by whoever sets result first
+		HttpResult result;     // set before done.release()
+		QSemaphore done;
+		// Main thread only:
+		QPointer<QWidget> dialog;
+		QString wanted, title, className;
+	};
+	typedef std::shared_ptr<DialogClick> DialogClickPtr;
+public slots:
+	// Main thread, run even while a server script is running (the script that
+	// opened the dialog is blocked inside it). Checks the request against
+	// QApplication::activeModalWidget() and queues runQueuedDialogClick().
+	// Returns an error (click->queued stays false), or the body to send if
+	// the click isn't confirmed in time; see DialogRespondHandler.
+	HttpResult handleDialogRespond(const QByteArray& jsonBody, const DialogClickPtr& click);
+	// POST /dialog/rules and DELETE /dialog/rules?title= (dhu.2). Main thread.
+	HttpResult handleDialogRuleAdd(const QByteArray& jsonBody);
+	HttpResult handleDialogRuleRemove(bool hasTitle, const QByteArray& titleUtf8);
+	// Re-fill the pane's rule list from m_dialogRules (main thread; no-op before buildUi()).
+	void refreshDialogRulesList();
+	// MAIN THREAD. Re-reads QApplication::activeModalWidget() into the modal
+	// snapshot (pollProgressBusy() every tick, and right after a dialog click).
+	void sampleModal(long long nowMs, bool progressActive);
 
 	// GET /capabilities — main thread (reads render engines live from DzRenderMgr).
 	// Also refreshes the snapshot served while the main thread is busy.
@@ -195,9 +237,16 @@ public:
 
 		ModalSnapshot() : active(false), openedAtMs(0) {}
 	};
+	// MAIN THREAD. Auto-dismiss by rule for a newly seen modal (dhu.2); queues
+	// runPendingAutoDismiss() to do the click.
+	void tryAutoDismiss(QWidget* modal, const ModalSnapshot& snap);
 	bool          isModalBlocked() const { return m_modalBlocked.load(); }
 	ModalSnapshot modalSnapshot() const;
 	std::string   modalBlockedErrorJson() const;
+	// GET /dialog — worker-safe: the snapshot as {"active":...,"class_name":...}
+	// (the same object as the 423 body's "modal"), or {"active":false}.
+	std::string   modalJson() const;
+	std::string   dialogRulesJson() const { return m_dialogRules.json(); }   // worker-safe
 	long long     mainThreadStallMs() const;
 	// How long a worker waits for the main thread to start its call before
 	// answering 503 (the request timeout; fixed while the server runs).
@@ -231,6 +280,7 @@ public:
 	QString              enqueueAsyncRequest(const QString& scriptText, const QString& scriptFile,
 	                                         const QString& reportFile, const QVariantMap& args,
 	                                         const QString& idPrefix, const QString& correlationId,
+	                                         qint64 arrivedAtMs,
 	                                         qint64& outSubmittedAt, QString& outError);
 	std::pair<int, std::string> getAsyncStatusJson(const std::string& requestId);
 	std::pair<int, std::string> getAsyncResultJson(const std::string& requestId, bool doWait, int timeoutSec,
@@ -240,6 +290,9 @@ public:
 	std::string                 listAsyncRequestsJson(const std::string& statusFilter);
 
 private slots:
+	void runPendingAutoDismiss();   // dhu.2, queued by tryAutoDismiss()
+	void runQueuedDialogClick();    // 0d4, queued by handleDialogRespond()
+	void noteDialogClicksDispatched();   // 0d4, queued just before a click
 	// MAIN THREAD: samples DzProgress/DzBackgroundProgress into m_progressBusy.
 	void pollProgressBusy();
 	void onStartClicked();
@@ -252,6 +305,8 @@ private slots:
 	void onIpWhitelistEnabledChanged(int state);
 	void onArtifactRootsEnabledChanged(int state);
 	void onRateLimitEnabledChanged(int state);
+	void onDialogAutoDismissToggled(bool on);   // dhu.2
+	void onDialogRuleRemoveClicked();          // dhu.2
 	void onAutoStartChanged(int state);
 	void onStaleTimeoutChanged(int minutes);
 
@@ -302,7 +357,9 @@ private:
 	                          const QVariant& result,
 	                          const QStringList& output,
 	                          const QVariant& error,
-	                          const QString& requestId = QString());
+	                          const QString& requestId = QString(),
+	                          qint64 queueWaitMs = -1,
+	                          qint64 execMs = -1);
 
 	void    loadSettings();
 	void    saveSettings();
@@ -354,6 +411,20 @@ private:
 	IPWhitelistService    m_ipWhitelist;
 	ArtifactRoots         m_artifactRoots;   // GET /artifacts trust boundary
 	MetricsCollector      m_metrics;
+	DialogRules           m_dialogRules;   // dhu.2: auto-dismiss rules + switch
+	struct PendingDismiss {
+		QPointer<QWidget> dialog;
+		QString title, button, message, className;
+	};
+	PendingDismiss        m_pendingDismiss;   // set by tryAutoDismiss(), main thread
+	// /dialog/respond clicks (0d4), main thread: queued by handleDialogRespond()
+	// in order, one runQueuedDialogClick() each; and clicks whose handler is
+	// still on the stack (a nested modal may be open inside it).
+	QList<DialogClickPtr> m_queuedDialogClicks;
+	QList<DialogClickPtr> m_dialogClicksInFlight;
+	void finishDialogClick(const DialogClickPtr& click, const HttpResult& result);
+	HttpResult dialogClickResult(const DialogClickPtr& click, bool returned, bool sampled) const;
+	QList<QPointer<QWidget> > m_consideredModals;   // modals already offered to auto-dismiss (main thread)
 
 	QAtomicInt       m_nActiveRequests;  // Current concurrent requests (atomic: written from HTTP threads)
 
@@ -439,6 +510,11 @@ private:
 	std::unique_ptr<RenderAnimationHandler> m_pRenderAnimationHandler;
 	std::unique_ptr<RenderCancelHandler>    m_pRenderCancelHandler;
 	std::unique_ptr<SaveCopyHandler>      m_pSaveCopyHandler;
+	std::unique_ptr<DialogHandler>        m_pDialogHandler;
+	std::unique_ptr<DialogRespondHandler> m_pDialogRespondHandler;
+	std::unique_ptr<DialogRulesHandler> m_pDialogRulesHandler;
+	std::unique_ptr<DialogRuleWriteHandler> m_pDialogRuleAddHandler;
+	std::unique_ptr<DialogRuleWriteHandler> m_pDialogRuleRemoveHandler;
 	std::unique_ptr<GeometryFramesHandler> m_pGeometryFramesHandler;  // fork: GeometryExport.h
 
 	// UI widgets
@@ -470,6 +546,10 @@ private:
 
 	// Rate Limiting UI
 	QCheckBox*   m_pRateLimitCheck;
+	// Dialog Rules group (dhu.2). Built after loadSettings(); null before buildUi().
+	QCheckBox*   m_pDialogAutoDismissCheck = nullptr;
+	QListWidget* m_pDialogRulesList = nullptr;
+	QPushButton* m_pDialogRuleRemoveBtn = nullptr;
 	QSpinBox*    m_pRateLimitMaxSpin;
 	QSpinBox*    m_pRateLimitWindowSpin;
 

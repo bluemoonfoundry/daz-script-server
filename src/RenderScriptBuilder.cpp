@@ -27,6 +27,43 @@ static const char* unbindRenderFinishedJs =
     "    if (_finishedBound && _finishedSig && typeof _finishedSig.disconnect === \"function\")\n"
     "      _finishedSig.disconnect(_onRenderFinished);\n";
 
+// A camera with "Use Local Dimensions" on renders at its own "Pixel Size" and
+// ignores opts.imageSize (live, Studio 6.26: width/height 694x800 wrote a
+// 1042x1231 file while Render Settings read back 694x800; dhu.35). So an
+// explicit width/height is also written to such a camera for the render, with
+// "Constrain Proportions" off so the size is taken as given, and both are put
+// back by _restoreLocalDims() in the render's finally block. The picture is not
+// stretched: live, a cube's projected extent matched the height-spanning FOV
+// prediction at the new size. Cameras without these properties (Studio 4, the
+// built-in viewport cameras) are left alone. Expects width/height in scope;
+// _overrideLocalDims returns null or what it changed.
+static const char* localDimsJs =
+    "  var _localDims = null;\n"
+    "  function _overrideLocalDims(cam) {\n"
+    "    if (!(width > 0 && height > 0) || !cam || !cam.findProperty) return null;\n"
+    "    var ld = cam.findProperty(\"Local Dimensions\");\n"
+    "    var ps = cam.findProperty(\"Pixel Size\");\n"
+    "    if (!ld || !ld.getValue() || !ps || !ps.getInt2Value || !ps.setInt2Value) return null;\n"
+    "    var cp = cam.findProperty(\"Constrain Proportions\");\n"
+    "    var prev = ps.getInt2Value();\n"
+    "    _localDims = {ps: ps, cp: cp, x: prev.x, y: prev.y, constrain: cp ? cp.getValue() : null};\n"
+    "    if (cp) cp.setValue(false);\n"
+    "    ps.setInt2Value(new DzInt2(width, height));\n"
+    "    return {camera: String(cam.getLabel()), previous: [prev.x, prev.y], applied: [width, height]};\n"
+    "  }\n"
+    "  function _restoreLocalDims() {\n"
+    "    if (!_localDims) return;\n"
+    "    _localDims.ps.setInt2Value(new DzInt2(_localDims.x, _localDims.y));\n"
+    "    if (_localDims.cp) _localDims.cp.setValue(_localDims.constrain);\n"
+    "    _localDims = null;\n"
+    "  }\n"
+    // The camera doRender() renders from: opts.camera, else the active viewport's.
+    "  function _renderCamera(opts) {\n"
+    "    if (opts.camera) return opts.camera;\n"
+    "    var vm = MainWindow.getViewportMgr(), av = vm ? vm.getActiveViewport() : null;\n"
+    "    return av ? av.get3DViewport().getCamera() : null;\n"
+    "  }\n";
+
 // Throws unless a render left a non-empty file at path. renderFinished(true)
 // also fires for a render that wrote nothing (alaz: viewport engine, path on
 // an unmapped drive), which used to report "completed" with 0 bytes.
@@ -36,6 +73,46 @@ static const char* requireRenderOutputJs =
     "    if (!fi.exists() || !(fi.size() > 0))\n"
     "      throw new Error(\"Render finished but wrote no file to \" + path"
     " + \" (is the folder writable?)\");\n"
+    "  }\n";
+
+// Lists the Iray canvas EXRs a render to path wrote (dhu.22). Studio writes
+// each canvas to <dir>/<base>_canvases/<base>-<name>-<type>.exr (confirmed
+// live; dazpy/_render.py canvas_output_paths uses the same convention) and
+// scripts can't query that path, so derive it from the canvas definitions and
+// keep the files that exist. Never throws: canvases are extra.
+//
+// Each canvas it reads is pinned in the global object's __dazCanvasPins (dhu.27;
+// reached with (function(){ return this; })(), since Studio 4's QtScript has
+// no globalThis): a
+// canvas definition has no QObject parent, so once a script holds one, Studio
+// 6's QJSEngine owns it and its GC deletes it while the holder still lists it,
+// and the next findCanvasDefinition() crashes Studio. dazpy, daz-ts and
+// daz-mcp-server pin into the same list; all run in this persistent engine.
+static const char* canvasOutputsJs =
+    "  function _canvasOutputs(path) {\n"
+    "    var out = [];\n"
+    "    try {\n"
+    "      var g = (function() { return this; })();\n"
+    "      var pins = g.__dazCanvasPins || (g.__dazCanvasPins = []);\n"
+    "      var objs = App.getRenderMgr().getRenderElementObjects() || [], h = null;\n"
+    "      for (var i = 0; i < objs.length; i++)\n"
+    "        if (objs[i] && objs[i].className() == \"DzIrayPropertyHolder\") { h = objs[i]; break; }\n"
+    "      if (!h || !h.renderToCanvases) return out;\n"
+    "      var p = String(path), cut = Math.max(p.lastIndexOf(\"/\"), p.lastIndexOf(\"\\\\\"));\n"
+    "      var sep = cut >= 0 ? p.charAt(cut) : \"/\";\n"
+    "      var dir = cut >= 0 ? p.substring(0, cut + 1) : \"\";\n"
+    "      var file = p.substring(cut + 1), dot = file.lastIndexOf(\".\");\n"
+    "      var base = dot >= 0 ? file.substring(0, dot) : file;\n"
+    "      for (var c = 0; c < h.getNumCanvasDefinitions(); c++) {\n"
+    "        var def = h.getCanvasDefinition(c);\n"
+    "        if (!def) continue;\n"
+    "        if (pins.indexOf(def) < 0) pins.push(def);\n"
+    "        var name = String(def.name), type = String(def.canvasTypeToString(def.canvasType));\n"
+    "        var exr = dir + base + \"_canvases\" + sep + base + \"-\" + name + \"-\" + type + \".exr\";\n"
+    "        if (new DzFileInfo(exr).exists()) out.push({path: exr, name: name, type: type});\n"
+    "      }\n"
+    "    } catch (e) {}\n"
+    "    return out;\n"
     "  }\n";
 
 } // namespace
@@ -291,13 +368,17 @@ QString buildRenderScript(
         "  var renderSucceeded = null;\n"
         "  function _onRenderFinished(succeeded) { renderSucceeded = succeeded; }\n";
     script += bindRenderFinishedJs("renderMgr");
+    script += localDimsJs;
     script +=
+        "  var localDims = null;\n"
         "  try {\n"
+        "    localDims = _overrideLocalDims(_renderCamera(opts));\n"
         "    renderMgr.doRender(opts);\n"
         "    if (!_finishedBound && renderSucceeded === null) renderSucceeded = true;\n"
         "  } finally {\n";
     script += unbindRenderFinishedJs;
     script +=
+        "    _restoreLocalDims();\n"
         "    if (_maxSamplesProp) {\n"
         "      _maxSamplesProp.setValue(_prevMaxSamples);\n"
         "      irayReadback.restored = Number(_maxSamplesProp.getValue()) === _prevMaxSamples;\n"
@@ -306,10 +387,12 @@ QString buildRenderScript(
     // renderFinished(true) also fires for a render that couldn't write its
     // file (alaz: unmapped drive, viewport engine), so check the output.
     script += requireRenderOutputJs;
+    script += canvasOutputsJs;
     script +=
         "  if (renderSucceeded === true) _requireRenderOutput(outputPath);\n"
+        "  var canvasPaths = renderSucceeded === true ? _canvasOutputs(outputPath) : [];\n"
         "  return {success: renderSucceeded === true, output_path: outputPath, engine: engineReadback,"
-        " iray_samples: irayReadback};\n"
+        " iray_samples: irayReadback, canvas_paths: canvasPaths, local_dimensions: localDims};\n"
         "})();\n";
 
     return script;
@@ -448,8 +531,11 @@ QString buildAnimationRenderScript(
         "  function _onRenderFinished(succeeded) { frameSucceeded = succeeded; }\n";
     script += requireRenderOutputJs;
     script += bindRenderFinishedJs("renderMgr");
+    script += localDimsJs;
     script +=
+        "  var localDims = null;\n"
         "  try {\n"
+        "    localDims = _overrideLocalDims(_renderCamera(opts));\n"
         "    for (var f = startFrame; f <= endFrame; f++) {\n"
         "      Scene.setFrame(f);\n"
         "      var framePath = outputPattern.replace('{frame}', padFrame(f, framePadding));\n"
@@ -466,11 +552,13 @@ QString buildAnimationRenderScript(
     script += unbindRenderFinishedJs;
     // Restore the playhead here too when a frame throws (e.g. wrote no file).
     script +=
+        "    _restoreLocalDims();\n"
         "    Scene.setFrame(originalFrame);\n"
         "  }\n\n";
 
     script +=
-        "  return {success: allSucceeded, frame_count: outputPaths.length, output_paths: outputPaths, engine: engineReadback};\n"
+        "  return {success: allSucceeded, frame_count: outputPaths.length, output_paths: outputPaths, engine: engineReadback,"
+        " local_dimensions: localDims};\n"
         "})();\n";
 
     return script;

@@ -561,6 +561,7 @@ void DzScriptServerPane::stopServer()
 		m_modalSnapshot = ModalSnapshot();
 	}
 	m_modalBlocked.store(false);
+	m_pendingDismiss = PendingDismiss();   // a click queued before the stop must not run
 
 	teardownServer();
 
@@ -636,7 +637,9 @@ QString DzScriptServerPane::buildResponseJson(bool success,
                                               const QVariant& result,
                                               const QStringList& output,
                                               const QVariant& error,
-                                              const QString& requestId)
+                                              const QString& requestId,
+                                              qint64 queueWaitMs,
+                                              qint64 execMs)
 {
 	JsonBuilder json;
 	json.startObject();
@@ -661,6 +664,13 @@ QString DzScriptServerPane::buildResponseJson(bool success,
 	if (!requestId.isEmpty()) {
 		json.addMember("request_id", requestId);
 	}
+
+	// dhu.3: tell main-thread contention (queue_wait_ms: request arrival to
+	// main-thread start) from script runtime (exec_ms). -1 = not measured.
+	if (queueWaitMs >= 0)
+		json.addMember("queue_wait_ms", queueWaitMs);
+	if (execMs >= 0)
+		json.addMember("exec_ms", execMs);
 
 	json.finishObject();
 	return json.toString();
@@ -697,6 +707,15 @@ static void appendUniqueText(QStringList& out, const QString& raw)
 	const QString trimmed = raw.trimmed();
 	if (!trimmed.isEmpty() && !out.contains(trimmed))
 		out << trimmed;
+}
+
+// A button's label as the modal snapshot reports it and /dialog/respond
+// matches it: trimmed, mnemonic ampersands removed ("&Yes" -> "Yes").
+static QString normalizedButtonLabel(const QAbstractButton* button)
+{
+	QString txt = button->text().trimmed();
+	txt.replace("&", "");
+	return txt;
 }
 
 static DzScriptServerPane::ModalSnapshot extractModalSnapshot(QWidget* modal, long long nowMs)
@@ -739,8 +758,7 @@ static DzScriptServerPane::ModalSnapshot extractModalSnapshot(QWidget* modal, lo
 	const QList<QAbstractButton*> buttons = modal->findChildren<QAbstractButton*>();
 	for (int i = 0; i < buttons.size(); ++i) {
 		if (buttons[i] && buttons[i]->isVisibleTo(modal)) {
-			QString txt = buttons[i]->text().trimmed();
-			txt.replace("&", "");
+			const QString txt = normalizedButtonLabel(buttons[i]);
 			if (!txt.isEmpty() && !btnLabels.contains(txt)) {
 				btnLabels << txt;
 				snap.buttons.push_back(JsonStd::qstrToStd(txt));
@@ -765,16 +783,9 @@ DzScriptServerPane::ModalSnapshot DzScriptServerPane::modalSnapshot() const
 	return m_modalSnapshot;
 }
 
-std::string DzScriptServerPane::modalBlockedErrorJson() const
+static std::string modalObjectJson(const DzScriptServerPane::ModalSnapshot& snap, long long nowMs)
 {
-	const ModalSnapshot snap = modalSnapshot();
-	std::string detail = ErrorResponse::defaultMessage(ErrorCode::MODAL_BLOCKED);
-	if (!snap.title.empty())
-		detail += ": " + snap.title;
-
-	std::string s = "{\"success\":false,";
-	s += ErrorResponse::fields(ErrorCode::MODAL_BLOCKED, detail);
-	s += ",\"modal\":{\"active\":";
+	std::string s = "{\"active\":";
 	s += snap.active ? "true" : "false";
 	s += ",\"class_name\":\"";
 	s += JsonStd::escape(snap.className);
@@ -790,11 +801,306 @@ std::string DzScriptServerPane::modalBlockedErrorJson() const
 		s += "\"";
 	}
 	const long long dur = (snap.active && snap.openedAtMs > 0)
-		? (steadyNowMs() - snap.openedAtMs) : 0;
+		? (nowMs - snap.openedAtMs) : 0;
 	s += "],\"duration_ms\":";
 	s += std::to_string(dur > 0 ? dur : 0);
-	s += "}}";
+	s += "}";
 	return s;
+}
+
+std::string DzScriptServerPane::modalBlockedErrorJson() const
+{
+	const ModalSnapshot snap = modalSnapshot();
+	std::string detail = ErrorResponse::defaultMessage(ErrorCode::MODAL_BLOCKED);
+	if (!snap.title.empty())
+		detail += ": " + snap.title;
+
+	std::string s = "{\"success\":false,";
+	s += ErrorResponse::fields(ErrorCode::MODAL_BLOCKED, detail);
+	s += ",\"modal\":";
+	s += modalObjectJson(snap, steadyNowMs());
+	s += "}";
+	return s;
+}
+
+std::string DzScriptServerPane::modalJson() const
+{
+	const ModalSnapshot snap = modalSnapshot();
+	if (!snap.active) return "{\"active\":false}";
+	return modalObjectJson(snap, steadyNowMs());
+}
+
+// The modal dialog /dialog/respond may click: the one pollProgressBusy()
+// reports. A progress dialog shown while DzProgress is active is not a prompt
+// (cancel a render with POST /render/{id}/cancel instead).
+static QWidget* respondableModal()
+{
+	QWidget* modal = QApplication::activeModalWidget();
+	if (modal && (DzBackgroundProgress::isActive() || DzProgress::isActive())
+	    && isProgressDialogWidget(modal))
+		return nullptr;
+	return modal;
+}
+
+// The single visible, enabled button labelled `wanted` (same normalization as
+// the snapshot's buttons[]), or null with *why saying what's wrong. Hidden
+// buttons aren't offered in the snapshot, so they never match. Shared by
+// /dialog/respond and auto-dismiss rules.
+static QAbstractButton* findDialogButton(QWidget* modal, const QString& wanted, std::string* why)
+{
+	QList<QAbstractButton*> matches;
+	QStringList available;
+	const QList<QAbstractButton*> buttons = modal->findChildren<QAbstractButton*>();
+	for (int i = 0; i < buttons.size(); ++i) {
+		if (!buttons[i] || !buttons[i]->isVisibleTo(modal)) continue;
+		const QString label = normalizedButtonLabel(buttons[i]);
+		if (label.isEmpty()) continue;
+		if (!available.contains(label)) available << label;
+		if (label == wanted) matches << buttons[i];
+	}
+	if (matches.size() == 1 && matches[0]->isEnabled())
+		return matches[0];
+	if (why) {
+		if (matches.isEmpty())
+			*why = "no button labelled \"" + JsonStd::qstrToStd(wanted) + "\"";
+		else if (matches.size() > 1)
+			*why = std::to_string(matches.size()) + " buttons are labelled \""
+			     + JsonStd::qstrToStd(wanted) + "\"";
+		else
+			*why = "button \"" + JsonStd::qstrToStd(wanted) + "\" is disabled";
+		*why += "; buttons: " + JsonStd::qstrToStd(available.join(", "));
+	}
+	return nullptr;
+}
+
+HttpResult DzScriptServerPane::handleDialogRespond(const QByteArray& jsonBody, const DialogClickPtr& click)
+{
+	QVariantMap body;
+	std::string parseErrDetail;
+	if (!JsonStd::parseObject(jsonBody, body, parseErrDetail))
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_JSON, parseErrDetail)));
+
+	const QVariant buttonValue = body.value("button");
+	if (!buttonValue.isValid() || buttonValue.isNull())
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::MISSING_FIELD, "button")));
+	if (buttonValue.type() != QVariant::String || buttonValue.toString().trimmed().isEmpty())
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+			"button must be a non-empty string (a label from the dialog's buttons)")));
+	const QString wanted = buttonValue.toString().trimmed();
+
+	const bool checkTitle = body.contains("title") && !body.value("title").isNull();
+	if (checkTitle && body.value("title").type() != QVariant::String)
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+			"title must be a string")));
+	const QString expectedTitle = body.value("title").toString().trimmed();
+
+	QPointer<QWidget> modal = respondableModal();
+	if (!modal)
+		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::NO_MODAL_DIALOG)));
+
+	const QString title = modal->windowTitle().trimmed();
+	if (checkTitle && title != expectedTitle)
+		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_CHANGED,
+			"open dialog is titled \"" + JsonStd::qstrToStd(title) + "\"")));
+
+	std::string why;
+	if (!findDialogButton(modal, wanted, &why))
+		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_BUTTON_UNAVAILABLE, why)));
+
+	const QMetaObject* mo = modal->metaObject();
+	click->dialog    = modal;
+	click->wanted    = wanted;
+	click->title     = title;
+	click->className = QString::fromLatin1((mo && mo->className()) ? mo->className() : "");
+
+	// Click from a fresh event-loop pass, as auto-dismiss does (0d4): a button
+	// whose handler opens another modal (exec()) doesn't return until that
+	// one closes, so clicking here would hold this request just as long.
+	// (Queued slot, not a QTimer functor: Qt4 has no functor singleShot.)
+	m_queuedDialogClicks.append(click);
+	if (!QMetaObject::invokeMethod(this, "runQueuedDialogClick", Qt::QueuedConnection)) {
+		m_queuedDialogClicks.removeAll(click);
+		return HttpResult(500, stdToQBA(ErrorResponse::build(ErrorCode::INTERNAL_ERROR,
+			"could not queue the click")));
+	}
+	click->queued = true;
+	// Sent only if the worker gives up waiting: the click is queued, but
+	// what it did is unknown.
+	return dialogClickResult(click, false, false);
+}
+
+// The 200 body for a click. returned: the button's handler has returned.
+// sampled: the modal state was just re-sampled, so "modal" is GET /dialog's
+// object (inactive, the same dialog if the button didn't close it, or a
+// nested/next dialog); otherwise null (handleDialogRespond()'s fallback body,
+// sent when the click isn't confirmed in time).
+HttpResult DzScriptServerPane::dialogClickResult(const DialogClickPtr& click, bool returned,
+                                                 bool sampled) const
+{
+	JsonBuilder jb;
+	jb.startObject();
+	jb.addMember("success",    true);
+	jb.addMember("clicked",    click->wanted);
+	jb.addMember("title",      click->title);
+	jb.addMember("class_name", click->className);
+	jb.addMember("click_returned", returned);
+	jb.finishObject();
+	std::string out = JsonStd::qstrToStd(jb.toString());
+	// Splice "modal" in before the closing brace: modalJson() is already JSON.
+	out.erase(out.size() - 1);
+	out += ",\"modal\":";
+	out += sampled ? modalJson() : std::string("null");
+	out += "}";
+	return HttpResult(200, stdToQBA(out));
+}
+
+void DzScriptServerPane::finishDialogClick(const DialogClickPtr& click, const HttpResult& result)
+{
+	if (!click->finished.testAndSetOrdered(0, 1)) return;
+	// The worker may drop the last reference: leave it nothing GUI-bound.
+	click->dialog = nullptr;   // (Qt4 QPointer has no clear())
+	click->result = result;
+	click->done.release();
+}
+
+void DzScriptServerPane::runQueuedDialogClick()
+{
+	if (m_queuedDialogClicks.isEmpty()) return;
+	const DialogClickPtr click = m_queuedDialogClicks.takeFirst();
+
+	// Re-verify: the dialog may have closed or changed (a script, a person,
+	// an auto-dismiss rule) since handleDialogRespond() checked it.
+	QWidget* modal = click->dialog.data();
+	if (!modal || respondableModal() != modal) {
+		finishDialogClick(click, HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_CHANGED,
+			"the dialog closed before the click; nothing was clicked"))));
+		return;
+	}
+	if (modal->windowTitle().trimmed() != click->title) {
+		finishDialogClick(click, HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_CHANGED,
+			"open dialog is now titled \"" + JsonStd::qstrToStd(modal->windowTitle().trimmed()) + "\""))));
+		return;
+	}
+	std::string why;
+	QAbstractButton* button = findDialogButton(modal, click->wanted, &why);
+	if (!button) {
+		finishDialogClick(click, HttpResult(409, stdToQBA(
+			ErrorResponse::build(ErrorCode::DIALOG_BUTTON_UNAVAILABLE, why))));
+		return;
+	}
+
+	// Audit before clicking: the click can run arbitrary code (the dialog's
+	// owner resumes once its event loop returns) and may delete the dialog.
+	const QString audit = QString("[DIALOG] clicked \"%1\" on \"%2\" (%3)")
+		.arg(click->wanted).arg(click->title).arg(click->className);
+	appendLog(audit);
+	dzApp->log(QString("DazScriptServer: ") + audit);
+
+	// Posted before the click, so it runs in the first event-loop pass after
+	// the click is dispatched: inside a nested modal's exec() if the handler
+	// opened one (the request is then answered while it stays open), or
+	// after this slot returns, when the click is already finished.
+	m_dialogClicksInFlight.append(click);
+	QMetaObject::invokeMethod(this, "noteDialogClicksDispatched", Qt::QueuedConnection);
+
+	// QDialog/QMessageBox record the result and quit their exec() loop,
+	// which returns once this slot is back in that loop.
+	button->click();
+	m_dialogClicksInFlight.removeAll(click);
+
+	// Re-sample now instead of on the next poll tick: QDialog::done() has
+	// already hidden the dialog, so a client reading GET /dialog right after
+	// the response must not see it still open (a stale snapshot would also
+	// make a follow-up click fail with NO_MODAL_DIALOG). A button that doesn't
+	// close its dialog, or a new dialog opened by the click, stays reported.
+	sampleModal(steadyNowMs(), DzBackgroundProgress::isActive() || DzProgress::isActive());
+	finishDialogClick(click, dialogClickResult(click, true, true));
+}
+
+// A click's handler pumped the event loop before returning: it opened a
+// nested modal (or shows progress). Answer those requests now, with the
+// modal state as it is (the nested dialog, which another /dialog/respond can
+// click). Clicks already answered are skipped.
+void DzScriptServerPane::noteDialogClicksDispatched()
+{
+	if (m_dialogClicksInFlight.isEmpty()) return;
+	sampleModal(steadyNowMs(), DzBackgroundProgress::isActive() || DzProgress::isActive());
+	const QList<DialogClickPtr> inFlight = m_dialogClicksInFlight;
+	for (int i = 0; i < inFlight.size(); ++i)
+		finishDialogClick(inFlight[i], dialogClickResult(inFlight[i], false, true));
+}
+
+// ─── Dialog auto-dismiss rules (dhu.2) ───────────────────────────────────────
+
+HttpResult DzScriptServerPane::handleDialogRuleAdd(const QByteArray& jsonBody)
+{
+	QVariantMap body;
+	std::string parseErrDetail;
+	if (!JsonStd::parseObject(jsonBody, body, parseErrDetail))
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_JSON, parseErrDetail)));
+
+	// Only title and button are read: nothing in the body (an "enabled" key
+	// included) can change the auto-dismiss switch.
+	for (const char* field : { "title", "button" }) {
+		const QVariant v = body.value(field);
+		if (!v.isValid() || v.isNull())
+			return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::MISSING_FIELD, field)));
+		if (v.type() != QVariant::String || v.toString().trimmed().isEmpty())
+			return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+				std::string(field) + " must be a non-empty string (copy it from GET /dialog)")));
+	}
+
+	QString why;
+	DialogRule rule;
+	const DialogRules::AddResult result =
+		m_dialogRules.add(body.value("title").toString(), body.value("button").toString(), &why, &rule);
+	if (result == DialogRules::Protected)
+		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_RULE_PROTECTED,
+			JsonStd::qstrToStd(why))));
+	if (result == DialogRules::LimitReached)
+		return HttpResult(409, stdToQBA(ErrorResponse::build(ErrorCode::DIALOG_RULE_LIMIT,
+			JsonStd::qstrToStd(why))));
+	if (result == DialogRules::Invalid)
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::INVALID_FIELD,
+			JsonStd::qstrToStd(why))));
+
+	appendLog(QString("[DIALOG] rule %1: \"%2\" -> \"%3\"")
+		.arg(result == DialogRules::Replaced ? "replaced" : "added").arg(rule.title).arg(rule.button));
+	refreshDialogRulesList();
+
+	JsonBuilder jb;
+	jb.startObject();
+	jb.addMember("success", true);
+	jb.addKey("rule");
+	jb.startObject();
+	jb.addMember("title",    rule.title);
+	jb.addMember("button",   rule.button);
+	jb.addMember("added_at", rule.addedAt);
+	jb.finishObject();
+	jb.addMember("replaced", result == DialogRules::Replaced);
+	jb.addMember("enabled",  m_dialogRules.enabled());
+	jb.finishObject();
+	return HttpResult(200, jb.toString().toUtf8());
+}
+
+HttpResult DzScriptServerPane::handleDialogRuleRemove(bool hasTitle, const QByteArray& titleUtf8)
+{
+	const QString title = QString::fromUtf8(titleUtf8.constData(), titleUtf8.size()).trimmed();
+	if (!hasTitle || title.isEmpty())
+		return HttpResult(400, stdToQBA(ErrorResponse::build(ErrorCode::MISSING_FIELD, "title")));
+
+	const bool removed = m_dialogRules.remove(title);
+	if (removed) {
+		appendLog(QString("[DIALOG] rule removed: \"%1\"").arg(title));
+		refreshDialogRulesList();
+	}
+
+	JsonBuilder jb;
+	jb.startObject();
+	jb.addMember("success", true);
+	jb.addMember("removed", removed);
+	jb.finishObject();
+	return HttpResult(200, jb.toString().toUtf8());
 }
 
 std::string DzScriptServerPane::getHealthJson() const
@@ -851,7 +1157,7 @@ std::string DzScriptServerPane::getHealthJson() const
 
 std::string DzScriptServerPane::getMetricsJson() const
 {
-	return m_metrics.toJson((int)m_nActiveRequests);
+	return m_metrics.toJson((int)m_nActiveRequests, m_dialogRules.autoDismissedCount());
 }
 
 // ─── Capabilities (GET /capabilities) ─────────────────────────────────────────
@@ -928,10 +1234,110 @@ void DzScriptServerPane::pollProgressBusy()
 	                   : DzProgress::isActive()         ? ProgressForeground
 	                                                    : ProgressIdle;
 	m_progressBusy.store(progress);
+	sampleModal(nowMs, progress != ProgressIdle);
+}
 
+// Auto-dismiss by rule (dhu.2). Called on the main thread when sampleModal()
+// first sees `modal` (already past the progress-dialog exclusion). Clicks only
+// when a person has ticked the pane switch, the title equals a rule's title
+// exactly, the rule isn't protected, and exactly one visible enabled button
+// has the rule's label. Anything else leaves the dialog reported as blocking.
+void DzScriptServerPane::tryAutoDismiss(QWidget* modal, const ModalSnapshot& snap)
+{
+	if (!m_dialogRules.enabled()) return;
+	const QString title = modal->windowTitle().trimmed();
+	QString wanted;
+	if (!m_dialogRules.lookup(title, &wanted)) return;
+
+	if (m_dialogRules.isPaused(title)) {
+		appendLog(QString("[DIALOG] rule for \"%1\" not applied: paused after %2 clicks in %3 s; "
+		                  "re-add the rule to resume")
+			.arg(title).arg(DialogRules::PAUSE_CLICKS).arg(DialogRules::PAUSE_WINDOW_MS / 1000));
+		return;
+	}
+	QStringList offered;
+	for (const std::string& b : snap.buttons) offered << QString::fromUtf8(b.c_str());
+	QString reason = DialogRules::protectedReason(title, wanted);
+	if (reason.isEmpty())
+		reason = DialogRules::protectedDialogReason(QString::fromUtf8(snap.message.c_str()), offered);
+	if (!reason.isEmpty()) {
+		appendLog(QString("[DIALOG] rule for \"%1\" not applied: protected (%2)").arg(title).arg(reason));
+		return;
+	}
+	std::string why;
+	if (!findDialogButton(modal, wanted, &why)) {
+		appendLog(QString("[DIALOG] rule for \"%1\" not applied: %2")
+			.arg(title).arg(QString::fromUtf8(why.c_str())));
+		return;
+	}
+
+	// Click from a fresh event-loop pass, not inside the sampler: the click
+	// runs the dialog owner's code and may delete the dialog. Re-verify then,
+	// since the dialog or its buttons may have changed in between.
+	// (Queued slot, not a QTimer functor: Qt4 has no functor singleShot.)
+	m_pendingDismiss.dialog = modal;
+	m_pendingDismiss.title = title;
+	m_pendingDismiss.button = wanted;
+	m_pendingDismiss.message = QString::fromUtf8(snap.message.c_str());
+	m_pendingDismiss.className = QString::fromUtf8(snap.className.c_str());
+	QMetaObject::invokeMethod(this, "runPendingAutoDismiss", Qt::QueuedConnection);
+}
+
+void DzScriptServerPane::runPendingAutoDismiss()
+{
+	const PendingDismiss p = m_pendingDismiss;
+	m_pendingDismiss = PendingDismiss();
+	if (!m_bRunning || !p.dialog || respondableModal() != p.dialog.data()
+	    || p.dialog->windowTitle().trimmed() != p.title || !m_dialogRules.enabled())
+		return;
+	// The rule may have been removed, replaced or paused (an HTTP DELETE or
+	// POST, or the pane) between tryAutoDismiss() and this pass.
+	QString current;
+	if (!m_dialogRules.lookup(p.title, &current) || current != p.button
+	    || m_dialogRules.isPaused(p.title))
+		return;
+	QAbstractButton* button = findDialogButton(p.dialog.data(), p.button, nullptr);
+	if (!button) return;
+
+	// Audit before clicking, as /dialog/respond does: the click may delete
+	// the dialog and runs its owner's code.
+	const QString audit = QString("[DIALOG] auto-clicked \"%1\" on \"%2\" (%3) by rule")
+		.arg(p.button).arg(p.title).arg(p.className);
+	appendLog(audit);
+	dzApp->log(QString("DazScriptServer: ") + audit);
+	DialogAuditEntry entry;
+	entry.title = p.title;
+	entry.button = p.button;
+	entry.className = p.className;
+	entry.message = p.message;
+	entry.at = DialogRules::nowIsoUtc();
+	m_dialogRules.recordAutoClick(entry);
+	if (m_dialogRules.noteClickAndMaybePause(p.title, steadyNowMs())) {
+		const QString paused = QString("[DIALOG] rule for \"%1\" paused: clicked %2 times in %3 s "
+		                               "(the dialog keeps reopening); re-add the rule to resume")
+			.arg(p.title).arg(DialogRules::PAUSE_CLICKS).arg(DialogRules::PAUSE_WINDOW_MS / 1000);
+		appendLog(paused);
+		dzApp->log(QString("DazScriptServer: ") + paused);
+	}
+
+	button->click();
+	sampleModal(steadyNowMs(), DzBackgroundProgress::isActive() || DzProgress::isActive());
+}
+
+void DzScriptServerPane::sampleModal(long long nowMs, bool progressActive)
+{
 	QWidget* modal = QApplication::activeModalWidget();
-	if (modal && progress != ProgressIdle && isProgressDialogWidget(modal)) {
+	if (modal && progressActive && isProgressDialogWidget(modal)) {
 		modal = nullptr;
+	}
+
+	// Modals already offered to auto-dismiss: a dialog stays here while it is
+	// visible, so when a nested modal it opened closes and it becomes active
+	// again, it isn't treated as new and clicked again (dhu.2 review). A
+	// dialog that is hidden and shown again counts as a new occurrence.
+	for (int i = m_consideredModals.size() - 1; i >= 0; --i) {
+		if (!m_consideredModals[i] || !m_consideredModals[i]->isVisible())
+			m_consideredModals.removeAt(i);
 	}
 
 	if (modal) {
@@ -943,6 +1349,15 @@ void DzScriptServerPane::pollProgressBusy()
 				m_modalSnapshot = snap;
 			}
 			m_modalBlocked.store(true);
+			// Once per modal: a button that doesn't close its dialog is not
+			// clicked again on the next tick, nor after a nested modal closes (dhu.2).
+			bool considered = false;
+			for (const QPointer<QWidget>& seen : m_consideredModals)
+				considered = considered || seen.data() == modal;
+			if (!considered) {
+				m_consideredModals << QPointer<QWidget>(modal);
+				tryAutoDismiss(modal, snap);
+			}
 		}
 	} else if (m_pActiveModal || m_modalBlocked.load()) {
 		m_pActiveModal = nullptr;

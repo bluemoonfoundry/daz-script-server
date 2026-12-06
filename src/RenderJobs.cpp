@@ -27,7 +27,8 @@ bool DzScriptServerPane::renderCameraExists(const QString& camera)
 // ─── Render submission ───────────────────────────────────────────────────────
 
 HttpResult DzScriptServerPane::handleAsyncRenderEnqueue(const QByteArray& jsonBody,
-                                               const QByteArray& correlationId)
+                                               const QByteArray& correlationId,
+                                               qint64 arrivedAtMs)
 {
     const QString corr = QString::fromUtf8(correlationId.constData(), correlationId.size());
     // ── Parse body ────────────────────────────────────────────────────────
@@ -146,7 +147,7 @@ HttpResult DzScriptServerPane::handleAsyncRenderEnqueue(const QByteArray& jsonBo
     QString renderScript = buildRenderScript(
         outputPath, width, height, camera, engine, iraySamples, resetMorphs, figureSpecs);
 
-    AsyncRequestManager::SubmitResult sr = m_pAsyncMgr->submitRender(renderScript, "rnd", corr);
+    AsyncRequestManager::SubmitResult sr = m_pAsyncMgr->submitRender(renderScript, "rnd", corr, QString(), arrivedAtMs);
     if (!sr.accepted)
         return HttpResult(503, stdToQBA(ErrorResponse::build(
             ErrorCode::SERVER_UNAVAILABLE, JsonStd::qstrToStd(sr.error))));
@@ -161,7 +162,8 @@ HttpResult DzScriptServerPane::handleAsyncRenderEnqueue(const QByteArray& jsonBo
 }
 
 HttpResult DzScriptServerPane::handleAsyncRenderBatchEnqueue(const QByteArray& jsonBody,
-                                               const QByteArray& correlationId)
+                                               const QByteArray& correlationId,
+                                               qint64 arrivedAtMs)
 {
     const QString corr = QString::fromUtf8(correlationId.constData(), correlationId.size());
     // ── Parse body ────────────────────────────────────────────────────────
@@ -374,7 +376,7 @@ HttpResult DzScriptServerPane::handleAsyncRenderBatchEnqueue(const QByteArray& j
         scripts.append(specs[vi].renderScript);
 
     const QVector<AsyncRequestManager::SubmitResult> submitted =
-        m_pAsyncMgr->submitRenderBatch(scripts, "rnd", corr);
+        m_pAsyncMgr->submitRenderBatch(scripts, "rnd", corr, arrivedAtMs);
     if (submitted.size() != specs.size() || !submitted[0].accepted) {
         const QString err = submitted.isEmpty() ? QString("batch rejected") : submitted[0].error;
         return HttpResult(503, stdToQBA(ErrorResponse::build(ErrorCode::SERVER_UNAVAILABLE,
@@ -405,7 +407,8 @@ HttpResult DzScriptServerPane::handleAsyncRenderBatchEnqueue(const QByteArray& j
 }
 
 HttpResult DzScriptServerPane::handleAsyncRenderAnimationEnqueue(const QByteArray& jsonBody,
-                                               const QByteArray& correlationId)
+                                               const QByteArray& correlationId,
+                                               qint64 arrivedAtMs)
 {
     const QString corr = QString::fromUtf8(correlationId.constData(), correlationId.size());
     // ── Parse body ────────────────────────────────────────────────────────
@@ -490,7 +493,7 @@ HttpResult DzScriptServerPane::handleAsyncRenderAnimationEnqueue(const QByteArra
         frameReportFile);
 
     AsyncRequestManager::SubmitResult sr =
-        m_pAsyncMgr->submitRender(renderScript, "rnd", corr, frameReportFile);
+        m_pAsyncMgr->submitRender(renderScript, "rnd", corr, frameReportFile, arrivedAtMs);
     if (!sr.accepted)
         return HttpResult(503, stdToQBA(ErrorResponse::build(
             ErrorCode::SERVER_UNAVAILABLE, JsonStd::qstrToStd(sr.error))));

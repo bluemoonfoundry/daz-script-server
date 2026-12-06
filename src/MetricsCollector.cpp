@@ -128,7 +128,7 @@ qint64 MetricsCollector::getUptimeSeconds() const
     return m_startTime.secsTo(QDateTime::currentDateTime());
 }
 
-std::string MetricsCollector::toJson(int activeRequests) const
+std::string MetricsCollector::toJson(int activeRequests, int dialogAutoDismissed) const
 {
     // Build with std::string only — called from httplib worker threads where Qt string ops are unsafe.
     int total      = getTotalRequests();
@@ -160,6 +160,8 @@ std::string MetricsCollector::toJson(int activeRequests) const
     s += std::to_string((long long)getAvgMainThreadWaitMs());
     s += ",\"max_main_thread_wait_ms\":";
     s += std::to_string((long long)getMaxMainThreadWaitMs());
+    s += ",\"dialog_auto_dismissed\":";
+    s += std::to_string(dialogAutoDismissed);
     s += "}";
     return s;
 }

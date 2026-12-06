@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+from collections.abc import Iterable, Mapping, Sequence
 
 from ._client import DazClient
 from ._node import _FIND_NUMERIC_JS, _NODE_INFO_JS, DazNode, NodeIdentifier, NodeInfo
@@ -10,6 +10,7 @@ from ._script_builder import ScriptBuilder
 
 if TYPE_CHECKING:
     from ._camera import DazCamera
+    from ._render_cull import CullResult
     from ._scene_check import CheckReport
     from ._interaction import FigureRigProfile, InteractionRecipe, PreparedInteractionResult
     from ._light import DazLight
@@ -157,6 +158,118 @@ _HAS_DFORCE_JS = """
         return false;
     }
 """
+
+
+# The dForce Simulation Settings pane is the engine's property holder
+# (DzDForceEngineSettings). getGlobalSimulationSettings() is a read-only copy
+# rebuilt on every call: writing its fields is lost (e32). The holder is a
+# JS-owned QObject: a script GC frees it unless something keeps a reference,
+# and the next getGlobalSimulationSettings() then crashes Studio. Pin it in
+# the same statement that fetches it (V4 keeps one wrapper per QObject, so
+# every later fetch shares the pinned wrapper).
+_DFORCE_SETTINGS_JS = """
+    function dforceSettingsHolder(engine) {
+        // The global object; Studio 4 (QtScript) has no globalThis.
+        var h = (function() { return this; })().__dazSimSettingsPin = engine.getPropertyHolder();
+        return h;
+    }
+    function dforceReadSettings(h) {
+        var out = {};
+        for (var i = 0; i < h.getNumProperties(); i++) {
+            var p = h.getProperty(i), v;
+            if (p.inherits("DzBoolProperty")) v = !!p.getBoolValue();
+            else if (p.inherits("DzEnumProperty")) v = p.getStringValue();
+            else if (p.inherits("DzInt2Property")) {
+                var r = p.getInt2Value();
+                v = [r.x, r.y];
+            } else v = p.getValue();
+            out[p.name] = v;
+        }
+        return out;
+    }
+    function dforceFindSetting(h, key) {
+        var p = h.findProperty(key);
+        if (p) return p;
+        for (var i = 0; i < h.getNumProperties(); i++) {
+            if (h.getProperty(i).getLabel() === key) return h.getProperty(i);
+        }
+        return null;
+    }
+    // Validates every entry first and writes nothing if any is wrong.
+    function dforceApplySettings(h, settings) {
+        var ops = [], errors = [];
+        // Studio adds inherits/className/... to Object.prototype: own keys only.
+        var keys = Object.keys(settings);
+        for (var q = 0; q < keys.length; q++) {
+            var key = keys[q], p = dforceFindSetting(h, key), v = settings[key];
+            if (!p) { errors.push("unknown dForce setting: " + key); continue; }
+            if (p.inherits("DzBoolProperty")) {
+                if (typeof v !== "boolean") { errors.push(key + " takes true or false"); continue; }
+            } else if (p.inherits("DzEnumProperty")) {
+                var idx = -1;
+                if (typeof v === "number") idx = v;
+                else for (var j = 0; j < p.getNumItems(); j++) {
+                    if (String(p.getItem(j)).toLowerCase() === String(v).toLowerCase()) idx = j;
+                }
+                if (idx !== Math.floor(idx) || idx < 0 || idx >= p.getNumItems()) {
+                    var items = [];
+                    for (var k = 0; k < p.getNumItems(); k++) items.push(p.getItem(k));
+                    errors.push(key + " takes one of: " + items.join(", ") + " (or its index)");
+                    continue;
+                }
+                v = idx;
+            } else if (p.inherits("DzInt2Property")) {
+                if (!(v instanceof Array) || v.length !== 2) { errors.push(key + " takes [start, end]"); continue; }
+            } else if (typeof v !== "number") {
+                errors.push(key + " takes a number"); continue;
+            }
+            ops.push([p, v]);
+        }
+        if (errors.length) return errors.join("; ");
+        for (var n = 0; n < ops.length; n++) {
+            var prop = ops[n][0], val = ops[n][1];
+            if (prop.inherits("DzBoolProperty")) prop.setBoolValue(val);
+            // DzInt2Property.setValue(a, b) reads as (time, value): use setInt2Value.
+            else if (prop.inherits("DzInt2Property")) prop.setInt2Value(new DzInt2(val[0], val[1]));
+            else prop.setValue(val);
+        }
+        return null;
+    }
+"""
+
+_DFORCE_FRAMES = {"current": 0, "timeline": 1}
+
+
+def _dforce_frames_settings(frames: object) -> dict[str, Any]:
+    """Simulation Settings entries for run_dforce_simulation(frames=...)."""
+    if isinstance(frames, str):
+        if frames not in _DFORCE_FRAMES:
+            raise ValueError(f"frames must be 'current', 'timeline' or (start, end), got {frames!r}")
+        return {"Frames To Simulate": _DFORCE_FRAMES[frames]}
+    if (
+        isinstance(frames, (tuple, list))
+        and len(frames) == 2
+        and all(isinstance(f, int) and not isinstance(f, bool) for f in frames)
+        and 0 <= frames[0] <= frames[1]
+    ):
+        return {"Frames To Simulate": 2, "Simulation Range": [frames[0], frames[1]]}
+    raise ValueError(
+        f"frames must be 'current', 'timeline' or (start, end) with 0 <= start <= end, got {frames!r}"
+    )
+
+
+def _check_dforce_settings(settings: Mapping[str, Any]) -> None:
+    if not settings:
+        raise ValueError("settings is empty")
+    for key, value in settings.items():
+        if not isinstance(key, str):
+            raise ValueError(f"setting names are strings, got {key!r}")
+        if isinstance(value, (tuple, list)):
+            if len(value) != 2 or not all(isinstance(v, int) and not isinstance(v, bool) for v in value):
+                raise ValueError(f"{key}: a range takes two ints, got {value!r}")
+        elif not isinstance(value, (bool, int, float, str)):
+            raise ValueError(f"{key}: unsupported value {value!r}")
+    ScriptBuilder.to_js(dict(settings))  # raises ValueError on nan/inf
 
 
 class DazScene:
@@ -572,6 +685,48 @@ class DazScene:
         from ._scene_check import check_scene
         return check_scene(self._client, camera, engine=engine, resolution=resolution,
                            allow_crop=allow_crop)
+
+    def cull_offscreen(self, camera: str | None = None, *, margin: float = 0.2,
+                       resolution: tuple[int, int] | None = None,
+                       keep: Iterable[str] = ()) -> CullResult:
+        """Hide from the render every node *camera* cannot see (two scripts).
+
+        Hides each mesh or instance whose world bounding box lies entirely
+        outside the camera's frame widened by *margin*, so Iray does not load
+        it. Lights, cameras, emissive meshes, instance targets and instance
+        groups are never hidden, nor is anything partly behind the camera.
+        Undo with :meth:`restore_culled` once the render ends, also when it
+        fails or is cancelled. A hidden node casts no shadow and bounces no
+        light, so pass a large off-frame shadow caster in *keep*.
+
+        Args:
+            camera: Camera label; ``None`` uses the active viewport camera.
+            margin: How far past the frame edge to keep nodes, as a fraction of
+                the frame's half-width and half-height (0-2, default 0.2).
+            resolution: ``(width, height)`` of the render; default: the render
+                settings' aspect ratio.
+            keep: Labels never to hide.
+
+        Returns:
+            A :class:`~dazpy.CullResult`; pass its ``token`` to
+            :meth:`restore_culled`.
+        """
+        from ._render_cull import cull_offscreen
+        return cull_offscreen(self._client, camera, margin=margin, resolution=resolution,
+                              keep=keep)
+
+    def restore_culled(self, token: str | None = None, *,
+                       keep_tokens: Sequence[str] = ()) -> list[str]:
+        """Show again the nodes :meth:`cull_offscreen` hid; returns their labels.
+
+        Args:
+            token: The :class:`~dazpy.CullResult` token; ``None`` restores every
+                cull recorded in this Studio session except *keep_tokens*.
+            keep_tokens: With ``token=None``, culls to leave in place (renders
+                still running).
+        """
+        from ._render_cull import restore_culled
+        return restore_culled(self._client, token, keep_tokens)
 
     def cameras(self) -> list[DazCamera]:
         """Return all camera nodes in the scene."""
@@ -1690,7 +1845,8 @@ class DazScene:
         self,
         nodes: list[DazNode] | None = None,
         *,
-        memorized_pose: bool = False,
+        memorized_pose: bool | None = None,
+        frames: str | tuple[int, int] | None = None,
         wait: bool = True,
         timeout: float = 300.0,
     ) -> str | None:
@@ -1699,20 +1855,24 @@ class DazScene:
         Args:
             nodes: Optional subset of nodes to simulate via
                 ``DzSimulationEngine.customSimulate()``. ``None`` (default)
-                simulates the whole scene via ``DzSimulationMgr.simulate()``,
-                which follows the frame range configured in the Simulation
-                Settings pane.
-            memorized_pose: If ``True``, sets the active engine's
-                ``startFromMemorizedPose`` global simulation setting before
-                simulating, so pose-based bulge corrections are computed
-                against the engine's memorized reference pose instead of the
-                figure's live pose. Mirrors the "Start Bulge from Memorized
-                Pose" checkbox in DAZ Studio's Simulation Settings pane.
+                simulates the whole scene via ``DzSimulationMgr.simulate()``.
+            memorized_pose: Sets "Start Bones From Memorized Pose" in the
+                Simulation Settings pane before simulating: ``True`` starts
+                the bones from the memorized pose and blends to the live pose,
+                ``False`` starts from the live pose. ``None`` (default) leaves
+                the pane's setting as it is.
+            frames: Sets "Frames To Simulate": ``"current"`` (current frame),
+                ``"timeline"`` (the timeline play range) or ``(start, end)``
+                frames (Animated (Custom) plus Simulation Range). ``None``
+                (default) leaves it as it is.
             wait: If ``True`` (default), block until the simulation finishes,
                 using the async execute-and-poll endpoint since dForce runs can
                 take minutes. If ``False``, submit the job and return
                 immediately.
             timeout: Maximum seconds to wait when *wait* is ``True``.
+
+        Settings written through *memorized_pose* / *frames* stay set
+        afterwards, as if changed in the pane (see :meth:`set_dforce_settings`).
 
         Returns:
             ``None`` when *wait* is ``True`` (the simulation already finished
@@ -1722,17 +1882,28 @@ class DazScene:
             :meth:`~dazpy.DazClient.get_request_result`.
 
         Raises:
+            ValueError: *frames* is not one of the forms above.
             :class:`~dazpy.exceptions.ScriptRuntimeError`: If the simulation
                 engine reports an error.
         """
-        memorized_flag = "true" if memorized_pose else "false"
+        settings: dict[str, Any] = {}
+        if memorized_pose is not None:
+            settings["Start Bones From Memorized Pose"] = bool(memorized_pose)
+        if frames is not None:
+            settings.update(_dforce_frames_settings(frames))
+        apply_js = ""
+        if settings:
+            apply_js = f"""
+                var settingsError = dforceApplySettings(dforceSettingsHolder(engine), {ScriptBuilder.to_js(settings)});
+                if (settingsError) return {{"error": settingsError}};
+            """
         if nodes:
             node_exprs = ",".join(ScriptBuilder.find_node_expr(n._identifier) for n in nodes)
             body = f"""
                 var mgr = App.getSimulationMgr();
                 var engine = mgr.getActiveSimulationEngine();
                 if (!engine) return {{"error": "no_active_engine"}};
-                engine.getGlobalSimulationSettings().startFromMemorizedPose = {memorized_flag};
+                {apply_js}
                 return dzErrorResult(engine.customSimulate([{node_exprs}]));
             """
         else:
@@ -1740,11 +1911,11 @@ class DazScene:
                 var mgr = App.getSimulationMgr();
                 var engine = mgr.getActiveSimulationEngine();
                 if (!engine) return {{"error": "no_active_engine"}};
-                engine.getGlobalSimulationSettings().startFromMemorizedPose = {memorized_flag};
                 if (!hasDForceNodes()) return {{"error": "no dForce-enabled nodes in the scene", "code": -1}};
+                {apply_js}
                 return dzErrorResult(mgr.simulate());
             """
-        script = ScriptBuilder.iife(_HAS_DFORCE_JS + _DZ_ERROR_RESULT_JS + body)
+        script = ScriptBuilder.iife(_HAS_DFORCE_JS + _DZ_ERROR_RESULT_JS + _DFORCE_SETTINGS_JS + body)
 
         if not wait:
             return self._client.execute_async_submit(script)
@@ -1756,3 +1927,59 @@ class DazScene:
         if data.get("error"):
             raise ScriptRuntimeError(f"dForce simulation failed: {data['error']}")
         return None
+
+    def get_dforce_settings(self) -> dict[str, Any]:
+        """Read the dForce Simulation Settings pane of the active engine.
+
+        Returns:
+            Every setting by property name (``"Frames To Simulate"``,
+            ``"Start Bones From Memorized Pose"``, ``"Simulation Range"``,
+            ``"Subframes"``, ...): bools for checkboxes, the item text for
+            choices, ``[start, end]`` for the range, numbers otherwise.
+
+        Raises:
+            :class:`~dazpy.exceptions.ScriptRuntimeError`: No active
+                simulation engine.
+        """
+        data = self._client.execute(ScriptBuilder.iife(_DFORCE_SETTINGS_JS + """
+            var engine = App.getSimulationMgr().getActiveSimulationEngine();
+            if (!engine) return {"error": "no active simulation engine"};
+            return {"settings": dforceReadSettings(dforceSettingsHolder(engine))};
+        """)).value or {}
+        if data.get("error"):
+            from .exceptions import ScriptRuntimeError
+            raise ScriptRuntimeError(f"dForce settings: {data['error']}")
+        return dict(data.get("settings") or {})
+
+    def set_dforce_settings(self, settings: Mapping[str, Any]) -> dict[str, Any]:
+        """Change dForce Simulation Settings, as if set in the pane.
+
+        Args:
+            settings: Values by property name or label, for example
+                ``{"Frames To Simulate": "Animated (Custom)",
+                "Simulation Range": (0, 30), "Start Bones From Memorized Pose":
+                False, "Subframes": 12}``. Checkboxes take bools, choices their
+                item text (case ignored) or index, ``"Simulation Range"``
+                ``(start, end)`` frames, the rest numbers.
+                :meth:`get_dforce_settings` lists the names.
+
+        Returns:
+            All settings read back after the change (as
+            :meth:`get_dforce_settings`).
+
+        Raises:
+            ValueError: A name is unknown or a value does not fit its setting;
+                nothing is changed then.
+        """
+        _check_dforce_settings(settings)
+        data = self._client.execute(ScriptBuilder.iife(_DFORCE_SETTINGS_JS + f"""
+            var engine = App.getSimulationMgr().getActiveSimulationEngine();
+            if (!engine) return {{"error": "no active simulation engine"}};
+            var h = dforceSettingsHolder(engine);
+            var err = dforceApplySettings(h, {ScriptBuilder.to_js(dict(settings))});
+            if (err) return {{"error": err}};
+            return {{"settings": dforceReadSettings(h)}};
+        """)).value or {}
+        if data.get("error"):
+            raise ValueError(f"dForce settings: {data['error']}")
+        return dict(data.get("settings") or {})

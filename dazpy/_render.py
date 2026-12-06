@@ -175,6 +175,52 @@ _QUALITY_PRESETS: dict[str, dict[str, Any]] = {
 # property write -- MainWindow.getPaneMgr().findPane("DzRenderSettingsPane")
 # .refresh() must be called after any scripted change for the UI to reflect
 # it. Every write in this module does so as standard practice.
+#
+# Script GC frees canvas definitions (dhu.27, confirmed live on 6.26): a canvas
+# has no QObject parent, so once a script holds one, Studio 6's QJSEngine owns
+# it and its garbage collector deletes it while the holder still lists it.
+# getCanvasDefinition(i) then reads null for that entry, and
+# findCanvasDefinition() or clearCanvasDefinitions() crash Studio
+# (ACCESS_VIOLATION in QV4::QObjectWrapper::wrap). So every script here pins
+# each canvas it touches in the global object's __dazCanvasPins (shared with the
+# plugin's /render script and daz-mcp-server; all run in the one persistent
+# engine), finds canvases by walking the list by index, and refuses to create
+# or render canvases while the list holds a freed entry.
+
+#: Shown when the canvas list already holds a freed entry.
+DEAD_CANVAS_MESSAGE = (
+    "DAZ Studio's Iray canvas list holds {dead} deleted canvas definition(s), freed by a "
+    "script that held them; looking canvases up now can crash DAZ Studio. Save the scene "
+    "and restart DAZ Studio. Don't call clearCanvasDefinitions(): it crashes on the "
+    "same entries."
+)
+
+
+def _canvas_js(holder: str) -> str:
+    """JS helpers for the canvases on *holder* (a JS expression naming the holder)."""
+    return f"""
+        var __dazGlobal = (function() {{ return this; }})();  // Studio 4 has no globalThis
+        var __canvasPins = __dazGlobal.__dazCanvasPins || (__dazGlobal.__dazCanvasPins = []);
+        function __pinCanvas(c) {{
+            if (c && __canvasPins.indexOf(c) < 0) __canvasPins.push(c);
+            return c;
+        }}
+        function __unpinDeletedCanvases() {{
+            __dazGlobal.__dazCanvasPins = __canvasPins.filter(function(p) {{
+                // A deleted canvas reads name undefined on Studio 6; Studio 4 throws.
+                try {{ return p && p.name !== undefined; }} catch (e) {{ return false; }}
+            }});
+        }}
+        function __walkCanvases() {{
+            var list = {{live: [], byName: {{}}, dead: 0}};
+            var n = {holder}.getNumCanvasDefinitions();
+            for (var i = 0; i < n; i++) {{
+                var c = __pinCanvas({holder}.getCanvasDefinition(i));
+                if (c) {{ list.live.push(c); list.byName[c.name] = c; }} else list.dead++;
+            }}
+            return list;
+        }}
+    """
 
 
 @dataclass
@@ -853,8 +899,13 @@ class DazRenderSettings:
             // output always matches this method's documented contract,
             // regardless of what canvases were added or last touched.
             var canvasHolder = {self._iray_render_options_holder()};
+            {_canvas_js('canvasHolder')}
             if (canvasHolder && canvasHolder.renderToCanvases) {{
-                var beautyCanvas = canvasHolder.findCanvasDefinition("Beauty", true);
+                var canvasList = __walkCanvases();
+                if (canvasList.dead) return {{success: false, output_path: null, dead_canvases: canvasList.dead}};
+                var beautyCanvas = canvasList.byName["Beauty"]
+                    || __pinCanvas(canvasHolder.findCanvasDefinition("Beauty", true));
+                if (!beautyCanvas) return {{success: false, output_path: null, beauty_canvas_failed: true}};
                 beautyCanvas.canvasType = beautyCanvas.canvasTypeFromString("Beauty");
                 var activeCanvasProp = canvasHolder.findProperty("Active Canvas");
                 if (activeCanvasProp) activeCanvasProp.setValueFromString("Beauty");
@@ -894,6 +945,11 @@ class DazRenderSettings:
             }};
         """)
         result = self._execute(script).value or {}
+        if result.get("dead_canvases"):
+            raise RenderError(DEAD_CANVAS_MESSAGE.format(dead=result["dead_canvases"]))
+        if result.get("beauty_canvas_failed"):
+            raise RenderError("DAZ Studio did not create the Beauty canvas "
+                              "(findCanvasDefinition returned null); nothing was rendered.")
         return RenderOutcome(
             success=bool(result.get("success", False)),
             output_path=result.get("output_path"),
@@ -992,14 +1048,18 @@ class DazRenderSettings:
         self._execute(script)
 
     def list_canvases(self) -> list[Canvas]:
-        """List the Iray Canvases currently configured on the active render."""
+        """List the Iray Canvases currently configured on the active render.
+
+        Entries the script engine has already freed (see DEAD_CANVAS_MESSAGE)
+        are left out.
+        """
         script = ScriptBuilder.iife(f"""
             var holder = {self._iray_render_options_holder()};
             if (!holder) return [];
-            var result = [];
-            var n = holder.getNumCanvasDefinitions();
-            for (var i = 0; i < n; i++) {{
-                var c = holder.getCanvasDefinition(i);
+            {_canvas_js('holder')}
+            var live = __walkCanvases().live, result = [];
+            for (var i = 0; i < live.length; i++) {{
+                var c = live[i];
                 result.push({{
                     name: c.name,
                     canvas_type: c.canvasTypeToString(c.canvasType),
@@ -1031,12 +1091,18 @@ class DazRenderSettings:
 
         Raises:
             RenderError: If the render manager or Iray property holder is
-                unavailable.
+                unavailable, the canvas list holds a freed entry, or Studio
+                does not create the canvas.
         """
         script = ScriptBuilder.iife(f"""
             var holder = {self._iray_render_options_holder()};
             if (!holder) return null;
-            var c = holder.findCanvasDefinition({ScriptBuilder.to_js(name)}, true);
+            {_canvas_js('holder')}
+            var list = __walkCanvases();
+            if (list.dead) return {{dead_canvases: list.dead}};
+            var c = list.byName[{ScriptBuilder.to_js(name)}]
+                || __pinCanvas(holder.findCanvasDefinition({ScriptBuilder.to_js(name)}, true));
+            if (!c) return {{create_failed: true}};
             c.canvasType = c.canvasTypeFromString({ScriptBuilder.to_js(canvas_type)});
             {self._refresh_render_settings_pane_script()}
             return {{
@@ -1051,6 +1117,11 @@ class DazRenderSettings:
                 "Failed to add canvas: Iray render options (DzIrayPropertyHolder) unavailable -- "
                 "the render type must be Software (Iray)"
             )
+        if result.get("dead_canvases"):
+            raise RenderError(DEAD_CANVAS_MESSAGE.format(dead=result["dead_canvases"]))
+        if result.get("create_failed"):
+            raise RenderError(f"DAZ Studio did not create canvas {name!r} "
+                              "(findCanvasDefinition returned null)")
         return Canvas(**result)
 
     def remove_canvas(self, name: str) -> bool:
@@ -1063,9 +1134,11 @@ class DazRenderSettings:
         script = ScriptBuilder.iife(f"""
             var holder = {self._iray_render_options_holder()};
             if (!holder) return false;
-            var c = holder.findCanvasDefinition({ScriptBuilder.to_js(name)}, false);
+            {_canvas_js('holder')}
+            var c = __walkCanvases().byName[{ScriptBuilder.to_js(name)}];
             if (!c) return false;
             holder.removeCanvasDefinition(c);
+            __unpinDeletedCanvases();
             {self._refresh_render_settings_pane_script()}
             return true;
         """)

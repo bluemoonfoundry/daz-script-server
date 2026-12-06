@@ -4,6 +4,320 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-12-05
+
+Plugin, dazpy and daz-ts release: plugin and dazpy 2.20.0, daz-ts 0.4.1. The
+plugin adds dialog recovery (`/dialog`, auto-dismiss rules), queue/exec
+timings and render canvas artifacts; dazpy adds crowds, impostors, frustum
+culling and seating; daz-ts 0.4.1 carries the Iray canvas crash fix.
+
+### Added
+
+- `sit_on(..., drape_dforce=True)` and `seat.drape_seated(scene, figure,
+  lift=25, frames=30)`: drape a seated figure's dForce clothing over the seat
+  with an animated lift instead of a single-frame simulation (which starts the
+  cloth inside the cushion, so it falls through). Other figures' dForce items
+  are frozen, the figure's Y translation is keyed `lift` cm higher at frame 0
+  and seated at frame `frames`, frames `0..frames` are simulated with Start
+  Bones From Memorized Pose off; then the figure's own key, the Simulation
+  Settings and the frozen items are put back and the timeline is left on frame
+  `frames`, which shows the drape. `drape_dforce` implies `include_clothing`;
+  `SitResult.drape` (`DrapeResult`: items, held, skipped, frame) reports it and
+  a warning says when the figure wears no unfrozen dForce item. Refused before
+  anything moves if the figure's Y translation is animated (more than Studio's
+  one static key). Live, Studio 6.26, Alice on a sofa: skirt 6.8 cm into the
+  cushion (101 vertices) -> 0.22 cm, 0 vertices over 1 cm, 15 s.
+  (daz-mcp-server-dhu.31)
+
+- `sit_on(..., include_clothing=True)`: the post-sit fit check also reads the
+  visible items the figure wears (`worn_vertices()`, each item and its
+  children by elementID) and checks each against the seat and the rest of the
+  prop, so a thick coat, skirt or gown sinking into the cushion fails it.
+  `merge_worn_fit()` folds them in: the deepest penetration, summed
+  penetrating and obstacle vertices, and `fit.penetrating_node` /
+  `fit.obstacle_node` naming the worst node; the pelvis gap stays the
+  skin's, and placement is still planned on the skin. `FitCheck` gains
+  `clothing_checked`, `penetrating_node` and `obstacle_node`. Off by default.
+  (daz-mcp-server-dhu.30)
+- `DazScene.cull_offscreen(camera, margin=0.2, resolution=None, keep=())`
+  and `DazScene.restore_culled(token=None)`: hide from the render every mesh
+  or instance whose world bounding box lies entirely outside the camera's
+  frame widened by `margin` (a fraction of the half-frame), and show it again
+  after. Lights, cameras, emissive meshes (Iray `Emission Color`, or a legacy
+  `DzDefaultMaterial`'s `Ambient Color`), instance targets with their
+  children, instance groups and anything partly behind the camera are kept.
+  Each cull is recorded inside Studio under a token, so `restore_culled()`
+  with no token puts back every cull, even ones a client lost track of. The
+  planner (`dazpy._render_cull.plan_cull`) is pure Python over
+  `frame_extent`. An instance's own bounding box is a zero box at the world
+  origin, so instances are tested with their target's box moved to the
+  instance. A hidden mesh also drops out of shadows and reflections in the
+  frame. Returns a `CullResult`. Live-tested on Studio 6 (park scene, 173
+  meshes: 41 hidden, 67 M -> 62 M Iray triangles, images equal but for
+  reflections in chrome).
+  (daz-mcp-server-dhu.16)
+- `GET /artifacts/{id}` lists the Iray canvas EXRs a `/render` (or
+  `/render/batch` variant) wrote, not only the main image: with canvases on,
+  each `<dir>/<base>_canvases/<base>-<name>-<type>.exr` that exists becomes an
+  artifact with `kind` `canvas`, `label` the canvas type (`Depth`, `Normal`,
+  ...) and `metadata.canvas_name`. The render result carries the same list as
+  `canvas_paths`. A client on another machine can now download the passes.
+  (daz-mcp-server-dhu.22)
+- `queue_wait_ms` and `exec_ms` on script and job results, so a slow call can
+  be told apart as main-thread contention or script runtime. `queue_wait_ms`
+  runs from the HTTP request's arrival (for async jobs and renders, the submit
+  request's) until the main thread starts it, so it includes a submission
+  that itself waited for the main thread (Studio 4 scripts, every render);
+  `exec_ms` is how long the script ran. Sent on `/execute`
+  and `/scripts/{id}/execute` responses, on async `/requests/{id}/status` once
+  the job has started and `/requests/{id}/result` once it has finished, and on
+  the render progress stream's `complete`/`error` events. A job cancelled
+  while queued has neither. dazpy: `ExecutionResult.queue_wait_ms` /
+  `.exec_ms` and the same on `RenderResult`; `None` from an older server.
+  (daz-mcp-server-dhu.3)
+- `GET /dialog` and `POST /dialog/respond`: read the Qt modal dialog Studio is
+  blocked on and click one of its buttons by exact label, so an unattended job
+  stuck on a prompt can continue. An optional `title` refuses the click if a
+  different dialog has opened. Nothing is clicked on a 409: `NO_MODAL_DIALOG`,
+  `DIALOG_CHANGED` or `DIALOG_BUTTON_UNAVAILABLE` (the detail lists the
+  buttons). Neither route is refused with 423, and the click runs even while
+  the script that opened the dialog is still running. Every click is logged to
+  the pane and Studio's log. Native OS dialogs (file pickers) are out of
+  reach. dazpy: `dialog()` / `respond_to_dialog()` on both clients, and a 423
+  now raises `ModalBlockedError` (a `ServerResponseError`) carrying the
+  dialog's `modal`, `title` and `buttons`. (daz-mcp-server-dhu.1)
+- Dialog auto-dismiss rules: `GET`, `POST` and `DELETE /dialog/rules`. A rule
+  is an exact dialog title plus one button label ("when Joint Limits opens,
+  click No"). Rules fire only while a person ticks the new "Auto-dismiss known
+  dialogs using rules" checkbox in the pane's Dialog Rules group, which starts
+  unticked; no route changes it (known limit: a script run through `/execute`
+  could). When ticked, a newly opened Qt dialog whose title matches exactly
+  and that has exactly one enabled button with the rule's label is clicked,
+  whenever the server is running. Dialogs that can lose work (titles with
+  overwrite, replace, missing, save, delete, discard, quit, exit; buttons
+  such as Don't Save or Replace) are refused with `409 DIALOG_RULE_PROTECTED`
+  and checked again before every click, along with the dialog's message and
+  every button it offers, so a rule on a generic title can't answer a save
+  prompt. A rule that fires 5 times in 10 s is paused (`paused` in the list)
+  until re-added; at most 50 rules
+  (`409 DIALOG_RULE_LIMIT`), title and button at most 256 characters each
+  (`400 INVALID_FIELD`). A queued click is dropped if the rule was removed,
+  replaced or paused, or the server stopped, before it ran. Every auto-click is logged, counted in
+  `/metrics` as `dialog_auto_dismissed` and kept in the route's `recent`
+  list. Rules and the switch are saved per major version, so DS4 and DS6
+  keep separate lists, and settings export/import leaves them out. The pane
+  lists the rules with a Remove button, and the log names a protected rule
+  written into the settings by hand, which never fires. dazpy: `dialog_rules()`,
+  `add_dialog_rule()`, `remove_dialog_rule()` on both clients.
+  (daz-mcp-server-dhu.2)
+- dazpy `crowd` module: offline crowd placement math. `focus_zones()` splits
+  the ground into a sharp zone (real figures only) and a blurred band
+  (billboards allowed) from the camera's depth of field, using
+  `shot_library.depth_of_field_limits` and its 0.03 mm circle of confusion; a
+  figure counts as blurred only when its whole height is outside the sharp
+  range. `scatter()` is a seeded Poisson-disk sampler over a `Region` (box,
+  polygon or a bounding box's footprint) with minimum spacing, `count` or
+  `density` (per m²) and `KeepOut` circles around heroes and furniture.
+  `facing_yaw()` / `clamped_yaw()` turn cards toward the camera, optionally
+  limited to ±N° (default 25) around each card's base heading.
+  (daz-mcp-server-dhu.7)
+- dazpy `impostor` module: billboard cards and Iray impostor bakes for
+  background crowds. `create_billboard()` adds a one-face quad (feet at its
+  origin, facing +Z) with a native Iray Uber material (`new
+  DzUberIrayMaterial()`, no dialog) whose Base Color and Cutout Opacity read
+  one RGBA image. `bake_impostor()` renders a figure and everything under it
+  with Iray on a transparent background from 1, 4 or 8 angles through a
+  temporary 200 mm camera, feet on the tile's bottom edge so each tile maps
+  1:1 onto a card of `frame.width_cm` × `frame.height_cm`; the dome is hidden
+  for the bake and restored, the camera removed and the viewport camera put
+  back, even on failure. Optional `make_cards` and `remove_source` (removes
+  the figure with its fitted items). Pure helpers: `impostor_frame()`,
+  `tile_angles()`, `tile_filename()`, `pick_tile()`. (daz-mcp-server-dhu.9)
+- dazpy `crowd_scene` module: `build_instanced_crowd()` places crowd members
+  (`CrowdMember`: position, yaw, scale) with one `DzInstanceGroupNode` per
+  distinct source (a baked card or low-poly figure), spreads members evenly
+  over the sources in a seeded order and adds seeded yaw/scale jitter. Each
+  source stays visible as one member (instances of a hidden node don't render
+  in Iray), and the whole crowd goes under one group node; `remove_crowd()`
+  takes it out again (script-added nodes leave no undo item). 30 cards from 3
+  sources build in under 0.3 s and import into Iray as 60 triangles and 3
+  textures, against ~272k–3M triangles and 39 textures for one real Genesis 9.
+  (daz-mcp-server-dhu.10)
+- dazpy `crowd_scene.orient_crowd()`: turns every card and instance item in a
+  crowd to face a camera position around Y only (real figures stay put); run
+  it again after the camera moves. (daz-mcp-server-dhu.11)
+- dazpy `seat` module: sit a figure on a chair, sofa or bed by its geometry,
+  not its bounding box (whose top is the backrest on most chairs).
+  `find_seat_surface()` bins vertex heights and takes the highest band that
+  covers close to the widest floor area (a cushion top over the seat pan, a
+  mattress over the frame, not the arm rests), and returns a height map of it
+  with a `back_direction` toward whatever rises above it. `plan_sit()` tries
+  facing away from the backrest, then the prop's other axes, and places the
+  pelvis back against the backrest, or with everything below the buttocks
+  hanging past the front edge (a chair pose on a bed faces off its side), then
+  checks it offline. `fit_check()`: pelvis-to-surface gap <= 2 cm and limb
+  penetration < 1 cm. `sit_on(scene, figure, prop)` does it live: reads the
+  prop and its child nodes (props too, which `/geometry/frames` does not
+  take), turns the figure, stages it with `build_sit_recipe()` and measures
+  the result. Live on Genesis 9: gap 0.0 cm on two chairs and a twin bed.
+  (daz-mcp-server-dhu.13)
+- dazpy `seat`: pick a seat on sofas, benches and beds. `SeatSurface.seats(forward)`
+  splits the surface across the figure's facing at cushion seams (a column
+  dipping 1.5 cm below the cushions beside it) and gaps, and a seamless
+  stretch every 55 cm, numbered from the seated figure's left. `plan_sit()` /
+  `sit_on()` take `seat=` (index, negative from the right) and `near=(x, z)`
+  (the seat nearest that point, at the point when the hips fit); by default
+  they take the seat nearest the middle, so a two-seat sofa seats on a cushion
+  instead of its seam. Plans and results report `seat: {index, count}`.
+  `fit_check()` and `plan_sit()` now measure penetration down to the seat's
+  measured `SeatSurface.thickness` (top to underside, median over interior
+  cells; at least 3 cm) instead of a fixed 12 cm, so a shin slanting into a
+  20 cm mattress side is caught and calves tucked under a 4 cm chair seat are
+  not. Single-sheet surfaces keep 12 cm; `depth=` still overrides.
+  Fixes from a live three-cushion sofa, where `sit_on` had picked the arm
+  rests: `find_seat_surface()` measures each band's area only over cells
+  whose top it is near (a backrest's front face and the base under the
+  cushions no longer count), and takes the highest band nearly as wide as
+  the widest one with something rising beside it (not the flat top of a deep
+  back cushion, nor arm rests); `rear_edge()` stops at the seat's last full
+  row, not at scraps behind it; and a figure facing away from the backrest
+  sits up to 25 cm forward of it when its knees would not reach a deep seat's
+  front edge. `plan_sit()` / `sit_on()` refuse a figure that is not sitting
+  (skin more than 35 cm under the pelvis: the feet of a standing figure, which
+  had "passed" standing on the cushion), and `sit_on()` waits out a busy
+  Studio for up to 120 s, as recipes do (it is busy for a moment after a pose
+  change re-fits clothing). Live on Genesis 9: all three seats and two `near`
+  points pass with a 0.0 cm gap and no penetration; clothed, the trousers
+  rest 0.56 cm into the cushion, inside the 1 cm limit. (daz-mcp-server-dhu.24)
+  Arm rests a few cm beside the end cushions no longer skew the backrest
+  direction: depending on where the 4 cm cell boundaries fell, one arm could
+  count and its mirror image not, turning the back 43 degrees off. An arm
+  matched by its mirror one cell further out on the other side is now left out.
+  (daz-mcp-server-dhu.29)
+  On a prop turned about Y the seat grid now follows the prop's own axes
+  (`find_seat_surface(..., yaw=)`, which `sit_on` passes from the prop's Y
+  rotation; `SeatSurface.yaw`, `to_frame()` and `from_frame()`): on a grid along
+  the world axes, the outline of a turned sofa's seat took in a wedge of its
+  diagonal backrest and the back direction came out 5-40 degrees off, more than
+  `snap_direction` corrects. It is now within 1.3 degrees at any turn, the same
+  as unturned. (daz-mcp-server-dhu.33)
+  `sit_on()` plans in the posed body's frame: the facing comes from the hip
+  joints, not the root node (a pose can turn the hips 50 degrees from it), and
+  the root is turned by the difference (`SitResult.root_yaw`). Only skin at
+  most 2 cm in front of the pelvis counts as buttocks, so a perched pose's
+  sloping thighs no longer make the contact while the buttocks float.
+  (daz-mcp-server-dhu.38) `SeatSurface.obstacles` holds the prop parts rising
+  above the seat (arm rests, backrest); `fit_check()` counts figure vertices
+  inside them (`FitCheck.obstacle_vertices`) and fails past
+  `MAX_OBSTACLE_VERTICES`, so legs through a sofa arm no longer pass.
+  (daz-mcp-server-dhu.36) `fit_check(floor=)` reports `floor_gap`, and
+  `sit_on()` measures it against the prop's bottom, worn items included
+  (heels; `FitCheck.lowest_node`), as a warning in `SitResult.warnings`
+  rather than a failure. (daz-mcp-server-dhu.32)
+
+- `DazScene.get_dforce_settings()` and `DazScene.set_dforce_settings(settings)`:
+  read and change the dForce Simulation Settings pane (the active engine's
+  `DzDForceEngineSettings` property holder) by property name or label:
+  `"Frames To Simulate"`, `"Simulation Range"`, `"Start Bones From Memorized
+  Pose"`, `"Subframes"`, collision settings and the rest. Checkboxes take
+  bools, choices their item text (case ignored) or index, the range
+  `(start, end)` frames. Every entry is checked before any is written, so a
+  bad name or value raises `ValueError` and changes nothing.
+  `run_dforce_simulation(frames=...)` sets the frames to simulate:
+  `"current"`, `"timeline"` (the play range) or `(start, end)`.
+  (daz-mcp-server-e32)
+
+### Fixed
+
+- `run_dforce_simulation(memorized_pose=...)` did nothing: it wrote
+  `getGlobalSimulationSettings()`, a copy rebuilt on every call, so two
+  simulations with `True` and `False` produced identical cloth. It now writes
+  the "Start Bones From Memorized Pose" property on the settings holder, which
+  the engine reads. The default is now `None`, which leaves the pane's setting
+  alone; before, the default `False` was silently ignored, so callers that
+  relied on the pane keep the same behaviour. The holder is a JavaScript-owned
+  object that a script GC would free (and the next
+  `getGlobalSimulationSettings()` then crashes Studio), so every script that
+  fetches it pins it in `__dazSimSettingsPin` on the script engine's global
+  object (reached with `(function(){ return this; })()`: Studio 4's QtScript
+  has no `globalThis`). (daz-mcp-server-e32)
+
+- `plan_sit()` / `sit_on()` no longer sink the upper thighs into the seat:
+  the buttocks were set on the height map with the thighs left out (skin
+  more than 2 cm in front of the pelvis), so thighs hanging lower than the
+  buttocks, or a cushion crowning in front of them, sank past the 1 cm limit
+  (a G9 sitting pose on the Cloth Sofa couch: 1.17 cm, 4-6 cm in front of the
+  pelvis). The new `settle_lift()` then lifts the pelvis until no interior
+  skin sinks more than half the limit (else just under it), never more than
+  `max_gap`, so the buttocks float at most that. Live on that couch every
+  cushion now passes (0.5 cm, gap 0.67 cm on the middle one).
+  (daz-mcp-server-dhu.37)
+- `export_geometry_frames()` (sync and async) retries a busy Studio inside
+  `waiting_out_busy()`, like `execute()`, so `sit_on()` no longer fails when
+  it reads the figure while a pose change re-fits its clothing.
+  (daz-mcp-server-dhu.30)
+- `POST /dialog/respond` no longer hangs when the button opens another modal
+  dialog (seen live: a `DzBasicDialog` whose "Open" button calls
+  `MessageBox.information`). The click used to run inside the HTTP call, and
+  a nested `exec()` kept it from returning until the nested dialog closed, so
+  the request timed out. The click now runs in the next event-loop pass and
+  the response comes once the handler has returned or opened a nested dialog,
+  with two new fields: `click_returned` and `modal` (the modal state right
+  after the click, as `GET /dialog` returns it: the nested dialog, which
+  another `/dialog/respond` can answer). A dialog that closes between the
+  check and the click gets `409 DIALOG_CHANGED`. (daz-mcp-server-0d4)
+- `/render`, `/render/batch` and `/render/animation` with `width`/`height`
+  rendered at the camera's own size when the camera has "Use Local
+  Dimensions" on: such a camera renders at its "Pixel Size" and ignores the
+  Render Settings image size (live, Studio 6.26: 694x800 asked, a 1042x1231
+  file written, and Render Settings still read back 694x800). The requested
+  size is now also written to the camera's Pixel Size for the render, with
+  "Constrain Proportions" off, and both are restored afterwards, also when the
+  render fails. Verified unstretched (a cube's projected extent matched the
+  prediction). The result says what was changed in `local_dimensions`
+  (`{camera, previous, applied}`, or null). dazpy's pre-render checks and
+  frustum cull now take the frame shape from such a camera's Pixel Size too.
+  (daz-mcp-server-dhu.35)
+- dazpy `sit_on()`: the prop's yaw came from its local Y rotation, so a
+  chair or sofa unturned under a turned group (or one whose X/Z rotation
+  turns its facing) was gridded along the wrong axes and the back direction
+  drifted the way dhu.33 measured. It is now read from the prop's world
+  rotation: the direction its +Z points, seen from above.
+  (daz-mcp-server-dhu.34)
+- Iray canvases could crash DAZ Studio 6 (daz-mcp-server-dhu.27). A canvas
+  definition has no Qt parent, so once a script had touched one, the script
+  engine's garbage collector freed it while Render Settings still listed it;
+  the next `findCanvasDefinition` crashed in `QV4::QObjectWrapper::wrap`.
+  dazpy `list_canvases` / `add_canvas` / `remove_canvas` / `render`, the
+  daz-ts equivalents and the plugin's `/render` canvas listing now keep every
+  canvas they touch referenced in `__dazCanvasPins` on the script engine's
+  global object (shared with daz-mcp-server), find canvases by walking the
+  list, and raise `RenderError` asking for a Studio restart when the list
+  already holds a freed entry. `list_canvases` leaves freed entries out. The
+  global object is reached with `(function(){ return this; })()`, since Studio
+  4's QtScript has no `globalThis`, and dropping a deleted canvas's pin
+  tolerates Studio 4 throwing where Studio 6 reads `undefined`; live on DS4
+  4.24, add, render and remove a canvas all work.
+- dazpy `render()` (sync and async) returned a `RenderResult` with an empty
+  `request_id` once it had waited for the render, so `list_artifacts()` /
+  `download_artifacts()` could not be called with it. It now carries the
+  job's id.
+- dazpy `impostor`: removing a baked source (`remove_source=True`) and
+  `crowd_scene.remove_crowd()` use Studio's own Delete action on the selected
+  root. `Scene.removeNode()` from a script took 40-90 s per figure-level node
+  in 4.24 (a Genesis 9 with fitted items 3.5 minutes); the action removes the
+  whole tree in 0.1 s with no dialog, and a crowd of 639 nodes with two real
+  figures in 4 s. The selection is put back; without the action it falls back
+  to removing node by node, bones excepted. (daz-mcp-server-dhu.11)
+- dazpy `impostor.create_billboard()`: the card's Base Color map was never
+  set, because `findProperty()` matches names and Base Color's name is
+  "Diffuse Color". Properties are now looked up by their UI label.
+  (daz-mcp-server-dhu.11)
+- dazpy `build_sit_recipe()`: with only a `seat_point`, both feet were also
+  aimed at the seat point, and averaging the three placements pulled the
+  pelvis about two thirds of the pelvis-to-feet distance off the seat. Feet
+  are now placed only from `support_points`. (daz-mcp-server-dhu.13)
+
 ## [2.19.0] - 2026-12-02
 
 ### Added

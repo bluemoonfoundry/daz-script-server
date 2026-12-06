@@ -1,5 +1,7 @@
 """dazpy exception hierarchy. Every SDK error derives from :class:`DazError`."""
 
+from __future__ import annotations
+
 import builtins
 
 
@@ -58,6 +60,34 @@ class ServerResponseError(DazError):
         self.retry_after = retry_after
 
 
+class ModalBlockedError(ServerResponseError):
+    """Raised on HTTP 423 ``MODAL_BLOCKED``: DAZ Studio is waiting on a modal
+    dialog, so nothing that needs its main thread can run until the dialog is
+    answered. Read the dialog from :attr:`modal` and answer it with
+    :meth:`dazpy.DazClient.respond_to_dialog`.
+
+    Attributes:
+        modal: The dialog snapshot from the response (``class_name``,
+            ``title``, ``message``, ``buttons``, ``duration_ms``), or ``{}``
+            if the server sent none.
+    """
+
+    def __init__(self, message: str, modal: dict | None = None, detail: str = ""):
+        super().__init__(message, status_code=423, error_code="MODAL_BLOCKED", detail=detail)
+        self.modal = dict(modal) if isinstance(modal, dict) else {}
+
+    @property
+    def title(self) -> str:
+        """The dialog's window title ('' if unknown)."""
+        return str(self.modal.get("title") or "")
+
+    @property
+    def buttons(self) -> list[str]:
+        """The dialog's button labels, as ``respond_to_dialog`` accepts them."""
+        buttons = self.modal.get("buttons")
+        return [str(b) for b in buttons] if isinstance(buttons, list) else []
+
+
 class DazBusyError(DazError):
     """Base class for transient "DAZ Studio is busy, please retry" conditions.
 
@@ -98,7 +128,7 @@ class ScriptError(DazError):
         message: str,
         script: str = "",
         request_id: str = "",
-        output: "list[str] | None" = None,
+        output: list[str] | None = None,
     ):
         super().__init__(message)
         self.script = script

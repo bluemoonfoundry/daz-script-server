@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import urllib.parse
 from typing import Any, Protocol
 from collections.abc import Callable, Mapping
 
@@ -22,13 +23,14 @@ from .exceptions import (
     ConnectionError,
     DazBusyError,
     DazError,
+    ModalBlockedError,
     ScriptRuntimeError,
     ScriptSyntaxError,
     ServerResponseError,
     StudioBusyError,
     TimeoutError,
 )
-from ._result import ExecutionResult
+from ._result import ExecutionResult, timing_ms
 from ._version import (
     VersionCheck,
     VersionTracker,
@@ -145,6 +147,8 @@ def _raise_for_error(resp: _HTTPResponse) -> None:
         raise StudioBusyError(error_msg, reason=str(data.get("detail") or error_msg), retry_after=retry_after)
     if error_code == "CONCURRENT_LIMIT_EXCEEDED":
         raise ConcurrencyLimitError(error_msg, reason=error_msg, retry_after=retry_after)
+    if error_code == "MODAL_BLOCKED":
+        raise ModalBlockedError(error_msg, modal=data.get("modal"), detail=str(data.get("detail", "")))
     raise ServerResponseError(
         error_msg,
         status_code=status,
@@ -195,10 +199,37 @@ def _map_response(resp: _HTTPResponse, script: str = "") -> ExecutionResult:
         success=True,
         error="",
         duration_ms=data.get("duration_ms", 0.0),
+        queue_wait_ms=timing_ms(data, "queue_wait_ms"),
+        exec_ms=timing_ms(data, "exec_ms"),
     )
 
 
 # ── Request building ─────────────────────────────────────────────────────────
+
+def _dialog_respond_payload(button: str, title: str | None) -> dict:
+    """Body for ``POST /dialog/respond``; refuses an empty label up front."""
+    if not isinstance(button, str) or not button.strip():
+        raise ValueError("button must be a non-empty label from the dialog's buttons")
+    payload = {"button": button}
+    if title is not None:
+        payload["title"] = title
+    return payload
+
+
+def _dialog_rule_payload(title: str, button: str) -> dict:
+    """Body for ``POST /dialog/rules``; refuses empty fields up front."""
+    for name, value in (("title", title), ("button", button)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{name} must be a non-empty string (copy it from dialog())")
+    return {"title": title.strip(), "button": button.strip()}
+
+
+def _dialog_rule_path(title: str) -> str:
+    """Path for ``DELETE /dialog/rules?title=...``; refuses an empty title."""
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("title must be a non-empty string")
+    return "/dialog/rules?title=" + urllib.parse.quote(title.strip(), safe="")
+
 
 def _job_headers(idempotency_key: str | None, correlation_id: str | None) -> dict:
     """Optional request-identity headers for job submission routes.

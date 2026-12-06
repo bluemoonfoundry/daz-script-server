@@ -50,6 +50,11 @@ const CapabilityRoute kCapabilityRoutes[] = {
 	{ "POST",   "/render/animation",       true,  "json"   },
 	{ "POST",   "/render/{id}/cancel",     true,  "json"   },
 	{ "POST",   "/scene/save-copy",        true,  "json"   },
+	{ "GET",    "/dialog",                 true,  "json"   },
+	{ "POST",   "/dialog/respond",         true,  "json"   },
+	{ "GET",    "/dialog/rules",           true,  "json"   },
+	{ "POST",   "/dialog/rules",           true,  "json"   },
+	{ "DELETE", "/dialog/rules",           true,  "json"   },
 	{ "POST",   "/geometry/frames",        true,  "binary" },
 	{ "GET",    "/scene/events",           true,  "sse"    },
 	{ "GET",    "/render/{id}/progress",   true,  "sse"    },
@@ -215,6 +220,7 @@ QByteArray Capabilities::build(const Inputs& in, const QString& engineSource)
 	features["render_cancel"]       = true;
 	features["scene_save_copy"]     = true;
 	features["geometry_frames"]     = true;
+	features["dialog_rules"]        = true;   // GET/POST/DELETE /dialog/rules (auto-dismiss)
 	features["companion_plugins"]   = hasPluginRoutes;
 	features["idempotency_key"]     = true;   // Idempotency-Key on job submission routes
 	features["correlation_id"]      = true;   // X-Correlation-Id echoed on job routes + records

@@ -100,6 +100,30 @@ class TestGeometryFrames(unittest.TestCase):
             client.export_geometry_frames([0], resolution="high")
         client._session.post.assert_not_called()
 
+    def _busy_then(self, content):
+        busy = MagicMock(status_code=503, headers={"Retry-After": "1"}, content=b"", text="")
+        busy.json.return_value = {"success": False, "error_code": "STUDIO_BUSY",
+                                  "error": "DAZ Studio's main thread is busy; please retry shortly"}
+        ok = MagicMock(status_code=200, headers={}, content=content)
+        client = self._client()
+        client._session.post.side_effect = [busy, ok]
+        return client
+
+    def test_export_retries_a_busy_studio_inside_waiting_out_busy(self):
+        # dhu.30: sit_on reads the figure while a pose change re-fits clothing.
+        from unittest.mock import patch
+        client = self._busy_then(_dzgf([0], [[(1.0, 2.0, 3.0)]], [[]]))
+        with patch("dazpy._client.time.sleep"), client.waiting_out_busy(60.0):
+            gf = client.export_geometry_frames([0])
+        self.assertEqual(gf.frame(0), [(1.0, 2.0, 3.0)])
+        self.assertEqual(client._session.post.call_count, 2)
+
+    def test_export_does_not_retry_outside_waiting_out_busy(self):
+        client = self._busy_then(b"")
+        with self.assertRaises(exceptions.StudioBusyError):
+            client.export_geometry_frames([0])
+        self.assertEqual(client._session.post.call_count, 1)
+
     def test_export_server_error_raises(self):
         body = {"success": False, "error_code": "BAD_REQUEST", "error": "figure not found",
                 "retryable": False}
