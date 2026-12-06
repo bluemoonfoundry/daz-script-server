@@ -163,7 +163,7 @@ const QUALITY_PRESETS: Record<string, { maxSamples: number; maxTime: number; qua
 // getCanvasDefinition(i) then reads null for that entry, and
 // findCanvasDefinition() or clearCanvasDefinitions() crash Studio
 // (ACCESS_VIOLATION in QV4::QObjectWrapper::wrap). So every script here pins
-// each canvas it touches in globalThis.__dazCanvasPins (shared with dazpy, the
+// each canvas it touches in the global object's __dazCanvasPins (shared with dazpy, the
 // plugin's /render script and daz-mcp-server; all run in the one persistent
 // engine), finds canvases by walking the list by index, and refuses to create
 // or render canvases while the list holds a freed entry.
@@ -181,14 +181,16 @@ export function deadCanvasMessage(dead: number): string {
 /** JS helpers for the canvases on `holder` (a JS expression naming the holder). */
 function canvasJs(holder: string): string {
   return `
-        var __canvasPins = globalThis.__dazCanvasPins || (globalThis.__dazCanvasPins = []);
+        var __dazGlobal = (function() { return this; })();  // Studio 4 has no globalThis
+        var __canvasPins = __dazGlobal.__dazCanvasPins || (__dazGlobal.__dazCanvasPins = []);
         function __pinCanvas(c) {
             if (c && __canvasPins.indexOf(c) < 0) __canvasPins.push(c);
             return c;
         }
         function __unpinDeletedCanvases() {
-            globalThis.__dazCanvasPins = __canvasPins.filter(function(p) {
-                return p && p.name !== undefined;
+            __dazGlobal.__dazCanvasPins = __canvasPins.filter(function(p) {
+                // A deleted canvas reads name undefined on Studio 6; Studio 4 throws.
+                try { return p && p.name !== undefined; } catch (e) { return false; }
             });
         }
         function __walkCanvases() {

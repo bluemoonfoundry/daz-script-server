@@ -46,6 +46,7 @@ async def _wait_render_sse_async(
                         duration_ms=int(data.get("duration_ms", 0)),
                         queue_wait_ms=timing_ms(data, "queue_wait_ms"),
                         exec_ms=timing_ms(data, "exec_ms"),
+                        request_id=request_id,
                     )
                 if event_type == "error":
                     raise RenderError(data.get("error", "Render failed"), request_id=request_id)
@@ -77,6 +78,7 @@ async def _wait_render_sse_async(
                 duration_ms=int(data.get("duration_ms", 0)),
                 queue_wait_ms=timing_ms(data, "queue_wait_ms"),
                 exec_ms=timing_ms(data, "exec_ms"),
+                request_id=request_id,
             )
         status = data.get("status")
         if status == "failed":

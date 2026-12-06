@@ -56,6 +56,26 @@ class TestRenderOnProgress(unittest.TestCase):
         result = render(client, "C:/out.png")
         self.assertTrue(result.success)
 
+    def test_result_carries_request_id_from_sse(self):
+        # The id is what list_artifacts()/download_artifacts() need afterwards.
+        client = MagicMock()
+        client.render_submit.return_value = {"request_id": "rnd-7"}
+        client.stream_render_progress.return_value = _sse_response([
+            b'event: complete',
+            b'data: {"output_path": "C:/out.png"}',
+            b'',
+        ])
+        self.assertEqual(render(client, "C:/out.png").request_id, "rnd-7")
+
+    def test_result_carries_request_id_from_polling(self):
+        client = MagicMock()
+        client.render_submit.return_value = {"request_id": "rnd-8"}
+        client.stream_render_progress.side_effect = OSError("no SSE")
+        client.get_request_result.return_value = {
+            "success": True, "status": "completed", "result": {"output_path": "C:/out.png"},
+        }
+        self.assertEqual(render(client, "C:/out.png").request_id, "rnd-8")
+
     def test_error_event_raises_without_calling_on_progress(self):
         client = MagicMock()
         client.render_submit.return_value = {"request_id": "r1"}

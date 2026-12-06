@@ -282,8 +282,10 @@ describe("DazRenderSettings canvases", () => {
       const fetchMock = stubSeq(value);
       await call(new DazRenderSettings(new DazClient({ token: "" })));
       const script = scriptOf(fetchMock);
-      expect(script).toContain("globalThis.__dazCanvasPins");
+      expect(script).toContain("__dazGlobal.__dazCanvasPins");
+      expect(script).not.toContain("globalThis.");
       expect(script).toContain("__pinCanvas(");
+      expect(script).toContain("catch (e) { return false; }");
       expect(script).not.toContain(", false)");
       expect(script).not.toContain("clearCanvasDefinitions");
       vi.unstubAllGlobals();

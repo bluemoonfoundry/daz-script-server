@@ -238,7 +238,9 @@ culling and seating; daz-ts 0.4.1 carries the Iray canvas crash fix.
   relied on the pane keep the same behaviour. The holder is a JavaScript-owned
   object that a script GC would free (and the next
   `getGlobalSimulationSettings()` then crashes Studio), so every script that
-  fetches it pins it in `globalThis.__dazSimSettingsPin`. (daz-mcp-server-e32)
+  fetches it pins it in `__dazSimSettingsPin` on the script engine's global
+  object (reached with `(function(){ return this; })()`: Studio 4's QtScript
+  has no `globalThis`). (daz-mcp-server-e32)
 
 - `plan_sit()` / `sit_on()` no longer sink the upper thighs into the seat:
   the buttocks were set on the height map with the thighs left out (skin
@@ -288,10 +290,18 @@ culling and seating; daz-ts 0.4.1 carries the Iray canvas crash fix.
   the next `findCanvasDefinition` crashed in `QV4::QObjectWrapper::wrap`.
   dazpy `list_canvases` / `add_canvas` / `remove_canvas` / `render`, the
   daz-ts equivalents and the plugin's `/render` canvas listing now keep every
-  canvas they touch referenced in `globalThis.__dazCanvasPins` (shared with
-  daz-mcp-server), find canvases by walking the list, and raise
-  `RenderError` asking for a Studio restart when the list already holds a
-  freed entry. `list_canvases` leaves freed entries out.
+  canvas they touch referenced in `__dazCanvasPins` on the script engine's
+  global object (shared with daz-mcp-server), find canvases by walking the
+  list, and raise `RenderError` asking for a Studio restart when the list
+  already holds a freed entry. `list_canvases` leaves freed entries out. The
+  global object is reached with `(function(){ return this; })()`, since Studio
+  4's QtScript has no `globalThis`, and dropping a deleted canvas's pin
+  tolerates Studio 4 throwing where Studio 6 reads `undefined`; live on DS4
+  4.24, add, render and remove a canvas all work.
+- dazpy `render()` (sync and async) returned a `RenderResult` with an empty
+  `request_id` once it had waited for the render, so `list_artifacts()` /
+  `download_artifacts()` could not be called with it. It now carries the
+  job's id.
 - dazpy `impostor`: removing a baked source (`remove_source=True`) and
   `crowd_scene.remove_crowd()` use Studio's own Delete action on the selected
   root. `Scene.removeNode()` from a script took 40-90 s per figure-level node

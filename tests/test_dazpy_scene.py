@@ -626,7 +626,7 @@ class TestDazSceneDForceSimulation(unittest.TestCase):
         scene._client.execute_async_submit.return_value = "req-pin"
         scene.run_dforce_simulation(memorized_pose=True, wait=False)
         script = scene._client.execute_async_submit.call_args[0][0]
-        self.assertIn("globalThis.__dazSimSettingsPin = ", script)
+        self.assertIn("(function() { return this; })().__dazSimSettingsPin = ", script)
 
     def test_run_dforce_simulation_memorized_pose_with_nodes(self):
         scene = self._scene()
@@ -678,7 +678,7 @@ class TestDazSceneDForceSimulation(unittest.TestCase):
         scene = self._scene({"settings": values})
         self.assertEqual(scene.get_dforce_settings(), values)
         script = scene._client.execute.call_args[0][0]
-        self.assertIn("globalThis.__dazSimSettingsPin = ", script)
+        self.assertIn("(function() { return this; })().__dazSimSettingsPin = ", script)
         self.assertNotIn("getGlobalSimulationSettings", script)
 
     def test_get_dforce_settings_raises_without_engine(self):

@@ -854,8 +854,10 @@ class TestDazRenderSettingsScriptGeneration(unittest.TestCase):
             rs, client = self._make_render(value)
             call(rs)
             script = client.execute.call_args[0][0]
-            self.assertIn("globalThis.__dazCanvasPins", script)
+            self.assertIn("__dazGlobal.__dazCanvasPins", script)
             self.assertIn("__pinCanvas(", script)
+            # Studio 4 throws reading a deleted canvas pin's name; Studio 6 reads undefined.
+            self.assertIn("catch (e) { return false; }", script)
             self.assertNotIn(", false)", script)
             self.assertNotIn("clearCanvasDefinitions", script)
 

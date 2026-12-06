@@ -169,7 +169,8 @@ _HAS_DFORCE_JS = """
 # every later fetch shares the pinned wrapper).
 _DFORCE_SETTINGS_JS = """
     function dforceSettingsHolder(engine) {
-        var h = globalThis.__dazSimSettingsPin = engine.getPropertyHolder();
+        // The global object; Studio 4 (QtScript) has no globalThis.
+        var h = (function() { return this; })().__dazSimSettingsPin = engine.getPropertyHolder();
         return h;
     }
     function dforceReadSettings(h) {

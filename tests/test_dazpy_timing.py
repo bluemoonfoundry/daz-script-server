@@ -127,6 +127,7 @@ class TestAsyncRenderTiming(unittest.IsolatedAsyncioTestCase):
         rendered = await _wait_render_sse_async(client, "rnd-3", timeout=5)
         self.assertEqual(rendered.queue_wait_ms, 8)
         self.assertEqual(rendered.exec_ms, 500)
+        self.assertEqual(rendered.request_id, "rnd-3")
 
 
 if __name__ == "__main__":

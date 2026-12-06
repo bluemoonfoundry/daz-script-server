@@ -81,7 +81,9 @@ static const char* requireRenderOutputJs =
 // scripts can't query that path, so derive it from the canvas definitions and
 // keep the files that exist. Never throws: canvases are extra.
 //
-// Each canvas it reads is pinned in globalThis.__dazCanvasPins (dhu.27): a
+// Each canvas it reads is pinned in the global object's __dazCanvasPins (dhu.27;
+// reached with (function(){ return this; })(), since Studio 4's QtScript has
+// no globalThis): a
 // canvas definition has no QObject parent, so once a script holds one, Studio
 // 6's QJSEngine owns it and its GC deletes it while the holder still lists it,
 // and the next findCanvasDefinition() crashes Studio. dazpy, daz-ts and
@@ -90,7 +92,8 @@ static const char* canvasOutputsJs =
     "  function _canvasOutputs(path) {\n"
     "    var out = [];\n"
     "    try {\n"
-    "      var pins = globalThis.__dazCanvasPins || (globalThis.__dazCanvasPins = []);\n"
+    "      var g = (function() { return this; })();\n"
+    "      var pins = g.__dazCanvasPins || (g.__dazCanvasPins = []);\n"
     "      var objs = App.getRenderMgr().getRenderElementObjects() || [], h = null;\n"
     "      for (var i = 0; i < objs.length; i++)\n"
     "        if (objs[i] && objs[i].className() == \"DzIrayPropertyHolder\") { h = objs[i]; break; }\n"
