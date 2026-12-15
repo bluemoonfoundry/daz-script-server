@@ -1,0 +1,205 @@
+name: Build Installer
+
+# Builds the self-contained installer (installer/) for Windows and macOS with
+# PyInstaller, optionally signs it, attests build provenance, and attaches it
+# to the GitHub release.
+#
+# Triggers
+#   pull_request   build + test only (path-filtered); nothing is published.
+#   workflow_run   after "Tagged Release" succeeds, so the release already
+#                  exists when we upload. (A release created with GITHUB_TOKEN
+#                  does not fire `release:` events, hence workflow_run.)
+#   workflow_dispatch  rebuild for an existing tag (input `tag`).
+#
+# Verify a downloaded installer:
+#   gh attestation verify <file> --repo bluemoonfoundry/daz-script-server
+#
+# Signing is OFF until configured (see the two "Sign" steps). Unsigned builds
+# are still attested and checksummed.
+
+on:
+  pull_request:
+    paths:
+      - 'installer/**'
+      - 'tests/test_installer.py'
+      - '.github/workflows/build-installer.yml'
+  workflow_run:
+    workflows: ["Tagged Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and attach to (e.g. v2.20.0)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Installer unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest
+      - run: python -m pytest tests/test_installer.py -q
+
+  ref:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    # A failed or cancelled Tagged Release must not produce an installer.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    outputs:
+      tag: ${{ steps.r.outputs.tag }}
+    steps:
+      - id: r
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          case "$EVENT" in
+            workflow_dispatch) tag="$INPUT_TAG" ;;
+            workflow_run)      tag="$RUN_TAG" ;;
+            *)                 tag="" ;;
+          esac
+          if [ -n "$tag" ] && ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Refusing odd tag: $tag" >&2; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: [test, ref]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: windows-x64,  os: windows-latest, ext: .exe }
+          - { label: macos-arm64,  os: macos-latest,   ext: "" }
+          - { label: macos-x64,    os: macos-15-intel, ext: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tag builds use the tagged source, not the default branch.
+          ref: ${{ needs.ref.outputs.tag || github.sha }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller
+        run: python -m pip install "pyinstaller==6.11.1"
+      - name: Build
+        run: python installer/build_installer.py --name daz-script-server-installer
+      - name: Smoke test the frozen binary
+        shell: bash
+        run: |
+          ./installer/dist/daz-script-server-installer${{ matrix.ext }} --version
+          ./installer/dist/daz-script-server-installer${{ matrix.ext }} detect --json || test $? -eq 4
+
+      # ── Windows signing (SignPath Foundation, free for open source) ────────
+      # Needs an approved SignPath project plus the repo secret
+      # SIGNPATH_API_TOKEN and variables SIGNPATH_ORG_ID / SIGNPATH_PROJECT.
+      # SignPath requires the unsigned file to come from an uploaded GitHub
+      # artifact, so upload it first, then submit that artifact.
+      # - name: Upload unsigned (for SignPath)
+      #   id: unsigned
+      #   if: matrix.label == 'windows-x64' && vars.SIGNPATH_ORG_ID != ''
+      #   uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      #   with: { name: unsigned-installer, path: installer/dist/daz-script-server-installer.exe }
+      # - name: Sign (SignPath)
+      #   if: matrix.label == 'windows-x64' && vars.SIGNPATH_ORG_ID != ''
+      #   uses: signpath/github-action-submit-signing-request@<PIN-A-COMMIT-SHA>
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+      #     project-slug: ${{ vars.SIGNPATH_PROJECT }}
+      #     signing-policy-slug: release-signing
+      #     github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: installer/dist-signed
+      #   # then copy installer/dist-signed/*.exe over installer/dist/
+
+      # ── macOS signing + notarization (Apple Developer Program, $99/yr) ─────
+      # Enable by setting repo variable MACOS_SIGNING=true and secrets:
+      #   APPLE_CERT_P12 (base64 Developer ID Application cert), APPLE_CERT_PASSWORD,
+      #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD (app-specific password).
+      - name: Sign and notarize (macOS)
+        if: startsWith(matrix.label, 'macos') && vars.MACOS_SIGNING == 'true'
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/build.keychain-db"; pw="$(uuidgen)"
+          printf '%s' "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pw" "$kc"
+          security list-keychains -d user -s "$kc"
+          bin=installer/dist/daz-script-server-installer
+          codesign --force --options runtime --timestamp --sign "Developer ID Application" "$bin"
+          ditto -c -k "$bin" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          rm -f "$RUNNER_TEMP/cert.p12"; security delete-keychain "$kc"
+
+      - name: Name and package
+        shell: bash
+        run: |
+          mkdir -p out
+          src=installer/dist/daz-script-server-installer${{ matrix.ext }}
+          if [ "${{ startsWith(matrix.label, 'macos') }}" = "true" ]; then
+            # ditto keeps the executable bit; a bare binary cannot be stapled.
+            ditto -c -k "$src" "out/daz-script-server-installer-${{ matrix.label }}.zip"
+          else
+            cp "$src" "out/daz-script-server-installer-${{ matrix.label }}.exe"
+          fi
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-${{ matrix.label }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    name: Attest and attach to release
+    needs: [ref, build]
+    if: needs.ref.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # upload release assets
+      id-token: write        # OIDC token for Sigstore signing of the attestation
+      attestations: write    # store the attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: release-installers
+      - name: Checksums
+        working-directory: release-installers
+        run: |
+          ls -l
+          sha256sum daz-script-server-installer-* > SHA256SUMS-installer
+          cat SHA256SUMS-installer
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-path: release-installers/daz-script-server-installer-*
+      - name: Attach to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.ref.outputs.tag }}
+        run: gh release upload "$TAG" release-installers/* --clobber --repo "$GITHUB_REPOSITORY"
