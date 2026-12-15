@@ -115,6 +115,41 @@ static const char* canvasOutputsJs =
     "    return out;\n"
     "  }\n";
 
+// Snapshot/restore of the Studio state a render override leaves behind
+// (GitHub #90, bd m487): render type, active renderer and viewport camera.
+// Emit renderStateSnapshotJs after `renderMgr`/`opts` exist and before the
+// camera/engine blocks, close the guarded region with renderStateGuardEndJs.
+// _restoreRenderState() is best effort and only undoes what the request
+// changed (cameraName / engineName), so it is safe in every finally/catch.
+static const char* renderStateSnapshotJs =
+    "  var _rs = {type: Number(opts.renderType), renderer: renderMgr.getActiveRenderer(), cam: null};\n"
+    "  try {\n"
+    "    var _rsVp = MainWindow.getViewportMgr().getActiveViewport();\n"
+    "    _rs.cam = _rsVp ? _rsVp.get3DViewport().getCamera() : null;\n"
+    "  } catch (_e) {}\n"
+    "  function _restoreRenderState() {\n"
+    "    if (engineName) {\n"
+    "      try {\n"
+    "        if (_rs.renderer) renderMgr.setActiveRenderer(_rs.renderer);\n"
+    "        opts.renderType = _rs.type;\n"
+    "        opts.applyChanges();\n"
+    "      } catch (_e) {}\n"
+    "    }\n"
+    "    if (cameraName && _rs.cam) {\n"
+    "      try {\n"
+    "        var _vp = MainWindow.getViewportMgr().getActiveViewport();\n"
+    "        if (_vp) _vp.get3DViewport().setCamera(_rs.cam);\n"
+    "      } catch (_e) {}\n"
+    "    }\n"
+    "  }\n"
+    "  try {\n";
+
+static const char* renderStateGuardEndJs =
+    "  } catch (_cfgErr) {\n"
+    "    _restoreRenderState();\n"
+    "    throw _cfgErr;\n"
+    "  }\n\n";
+
 } // namespace
 
 // Reads an optional "iray_samples" field from a request object. Absent → keeps
@@ -265,6 +300,7 @@ QString buildRenderScript(
     script +=
         "  if (width > 0) opts.imageSize = new QSize(width, height);\n";
 
+    script += renderStateSnapshotJs;
     script +=
         "  if (cameraName) {\n"
         "    var cam = Scene.findCameraByLabel(cameraName);\n"
@@ -354,7 +390,8 @@ QString buildRenderScript(
         "      requested: iraySamples, applied: _applied, previous: _prevMaxSamples, restored: false,\n"
         "      provenance: {kind: \"live_readback\", source: \"DzIrayRenderer.getPropertyHolder().findProperty('Max Samples')\"}\n"
         "    };\n"
-        "  }\n\n";
+        "  }\n";
+    script += renderStateGuardEndJs;
 
     // ── Render ────────────────────────────────────────────────────────────
     // doRender()'s own return value is undocumented in the SDK (no
@@ -379,6 +416,7 @@ QString buildRenderScript(
     script += unbindRenderFinishedJs;
     script +=
         "    _restoreLocalDims();\n"
+        "    _restoreRenderState();\n"
         "    if (_maxSamplesProp) {\n"
         "      _maxSamplesProp.setValue(_prevMaxSamples);\n"
         "      irayReadback.restored = Number(_maxSamplesProp.getValue()) === _prevMaxSamples;\n"
@@ -468,6 +506,7 @@ QString buildAnimationRenderScript(
         "  opts.renderImgToId = 2;\n";  // DirectToFile
     script +=
         "  if (width > 0) opts.imageSize = new QSize(width, height);\n";
+    script += renderStateSnapshotJs;
     script +=
         "  if (cameraName) {\n"
         "    var cam = Scene.findCameraByLabel(cameraName);\n"
@@ -513,7 +552,8 @@ QString buildAnimationRenderScript(
         "      render_type: {raw: effectiveType, name: typeName, provenance: {kind: \"live_readback\", source: \"DzRenderOptions.renderType\"}},\n"
         "      active_renderer: {class_name: effectiveClass, name: effectiveName, provenance: {kind: \"live_readback\", source: \"DzRenderMgr.getActiveRenderer\"}}\n"
         "    };\n"
-        "  }\n\n";
+        "  }\n";
+    script += renderStateGuardEndJs;
 
     // ── Render each frame ───────────────────────────────────────────────────
     // doRender()'s own return value is undocumented in the SDK (no
@@ -553,6 +593,7 @@ QString buildAnimationRenderScript(
     // Restore the playhead here too when a frame throws (e.g. wrote no file).
     script +=
         "    _restoreLocalDims();\n"
+        "    _restoreRenderState();\n"
         "    Scene.setFrame(originalFrame);\n"
         "  }\n\n";
 
