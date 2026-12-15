@@ -22,7 +22,7 @@ MANIFEST = load_manifest(Path(__file__).resolve().parent.parent / "installer" / 
 
 def fake_studio(base: Path, major: int, version: str, arch_cpu: int = 0x01000007) -> Path:
     """Build a macOS-shaped Studio tree. Returns the root folder."""
-    root = base / ("DAZStudio%d 64-bit" % major)
+    root = base / f"DAZStudio{major} 64-bit"
     contents = root / "DAZStudio.app" / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
@@ -133,7 +133,7 @@ class TestInstall(Base):
         t = self.target(4, "4.24.0.3")
         t.dest.write_bytes(b"OLD")
         rel = self.release_dir()
-        (rel / "SHA256SUMS").write_text("%s  %s\n" % ("0" * 64, t.artifact.asset))
+        (rel / "SHA256SUMS").write_text(f"{'0' * 64}  {t.artifact.asset}\n")
         [r] = apply.install(MANIFEST, [t], DirectorySource(rel))
         self.assertEqual(r.status, "failed")
         self.assertIn("checksum", r.message)
