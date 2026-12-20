@@ -4,6 +4,25 @@ All notable changes to DazScript Server are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Live Iray render progress on `GET /render/{id}/progress`.** For a
+  single-frame Iray render the `progress` event keeps `request_id` and
+  `percent` and gains optional `phase` (string, e.g. `"Iteration"` or
+  `"Scene Access: Retrieving textures"`), `iteration` (integer), `elapsed_s`
+  (integer) and `converged_percent` (number, the latest "% of image
+  converged" from Daz's log). `percent` is `min(100, converged_percent /
+  convergence target * 100)`, with the target read from the Iray "Rendering
+  Converged Ratio" setting; it stays 0 when the target cannot be read (95 is
+  never assumed). Fields are omitted when unreadable. Progress is attached
+  only while exactly one server-submitted single-frame render request is
+  running, not for animations, renders started from Studio's own UI, or
+  several concurrent render requests. Iray only; checked on Studio 4.24 and
+  6.26. It reads Daz's progress dialog text and log lines, which are
+  undocumented, and disappears quietly if Daz changes them. daz-ts exports a
+  `RenderProgress` type for these fields; dazpy passes unknown fields through
+  as a dict.
+
 ## [2.20.0] - 2026-12-05
 
 Plugin, dazpy and daz-ts release: plugin and dazpy 2.20.0, daz-ts 0.4.1. The

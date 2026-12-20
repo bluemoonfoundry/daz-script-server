@@ -956,8 +956,9 @@ paths:
       description: |
         Opens an SSE connection for the given render job and delivers progress
         events until the render completes or fails. The SDK exposes no
-        intra-frame percent, so a single-frame render gets a 0% event when it
-        starts and then a terminal event. An animation render
+        intra-frame percent, so a single-frame render without live progress
+        (see below) gets a 0% event when it starts and then a terminal event.
+        An animation render
         (`POST /render/animation`) also gets `progress` events at frame
         boundaries. Studio 4 sends one per frame. Studio 6 checks the frame
         report every 0.5 s, so frames faster than that are merged into an event
@@ -966,6 +967,24 @@ paths:
         receives the latest frame event. If the render already finished, the
         stored terminal event is sent and the stream closes. `:keepalive`
         comments are sent about every 3 s while idle.
+
+        **Live Iray progress (single frame).** While a single-frame Iray render
+        runs, `progress` events may also carry optional fields read from Daz
+        Studio's render progress dialog and log: `phase` (string, e.g.
+        `"Iteration"` or `"Scene Access: Retrieving textures"`), `iteration`
+        (integer), `elapsed_s` (integer seconds), and `converged_percent`
+        (number, the latest "% of image converged" from Daz's log). `percent`
+        is `min(100, converged_percent / target * 100)`, where `target` is the
+        Iray "Rendering Converged Ratio" setting; it stays 0 when that target
+        cannot be read (95 is never assumed). Each field is omitted when it
+        cannot be read. Progress is attached only while exactly one server-submitted
+        single-frame render request is running: not for animations, not for
+        renders started from Studio's own UI, and not while several render
+        requests are active (those streams keep the 0% start event). Iray
+        only; checked on Studio 4.24 and 6.26. It depends on Daz's
+        undocumented dialog text and log lines, and disappears quietly (back
+        to the plain 0% event) if Daz changes them. Clients must treat every
+        field except `request_id` and `percent` as optional.
       operationId: renderProgress
       security:
         - apiToken: []
@@ -984,6 +1003,8 @@ paths:
                   `data: {"request_id":"rnd-1a2b3c4d","percent":0}`
                   Frame boundary, animation renders (`event: progress`; frame N of M about to start):
                   `data: {"request_id":"rnd-1a2b3c4d","percent":25.00,"frame":2,"total_frames":8}`
+                  Live Iray progress, single-frame render (`event: progress`; all fields after `percent` optional):
+                  `data: {"request_id":"rnd-1a2b3c4d","percent":42.5,"phase":"Iteration","iteration":120,"elapsed_s":35,"converged_percent":40.4}`
                   Completion (`event: complete`):
                   `data: {"request_id":"rnd-1a2b3c4d","output_path":"/path/render.png","file_size_bytes":123456,"duration_ms":9800,"queue_wait_ms":40,"exec_ms":9800}`
                   `file_size_bytes` is the summed size of every file the job declared
