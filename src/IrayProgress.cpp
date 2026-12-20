@@ -1,0 +1,134 @@
+#include "IrayProgress.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+
+namespace IrayProgress {
+
+namespace {
+
+std::string lower(std::string s) {
+	std::transform(s.begin(), s.end(), s.begin(),
+		[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return s;
+}
+
+std::string trim(const std::string& s) {
+	size_t b = 0, e = s.size();
+	while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+	while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+	return s.substr(b, e - b);
+}
+
+std::string jsonEscape(const std::string& s) {
+	std::string out;
+	for (unsigned char c : s) {
+		switch (c) {
+		case '"': out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default:
+			if (c < 0x20) {
+				char buf[8];
+				std::snprintf(buf, sizeof buf, "\\u%04x", c);
+				out += buf;
+			} else {
+				out += static_cast<char>(c);
+			}
+		}
+	}
+	return out;
+}
+
+std::string fixed2(double v) {
+	char buf[64];
+	std::snprintf(buf, sizeof buf, "%.2f", v);
+	return buf;
+}
+
+} // namespace
+
+bool parseLabel(const std::string& text, std::string& phase, int& iteration) {
+	const std::string t = trim(text);
+	if (lower(t.substr(0, 4)) != "iray") return false;
+	const size_t open = t.find('(', 4);
+	if (open == std::string::npos || !trim(t.substr(4, open - 4)).empty()) return false;
+	const size_t close = t.find(')', open);
+	if (close == std::string::npos) return false;
+	const std::string name = trim(t.substr(open + 1, close - open - 1));
+	if (name.empty()) return false;
+	const size_t colon = t.find(':', close);
+	if (colon == std::string::npos) return false;
+	const std::string detail = trim(t.substr(colon + 1));
+
+	if (lower(name) == "iteration") {
+		if (detail.empty() || !std::isdigit(static_cast<unsigned char>(detail[0]))) return false;
+		iteration = std::atoi(detail.c_str());
+		phase = name;
+		return true;
+	}
+	phase = detail.empty() ? name : name + ": " + detail;
+	return true;
+}
+
+int parseElapsedSeconds(const std::string& text) {
+	const std::string t = lower(text);
+	const std::string key = "elapsed time";
+	size_t pos = t.find(key);
+	if (pos == std::string::npos) return -1;
+	pos += key.size();
+	long total = 0;
+	bool any = false;
+	while (pos < t.size()) {
+		while (pos < t.size() && !std::isdigit(static_cast<unsigned char>(t[pos]))) ++pos;
+		if (pos >= t.size()) break;
+		long n = 0;
+		while (pos < t.size() && std::isdigit(static_cast<unsigned char>(t[pos])))
+			n = n * 10 + (t[pos++] - '0');
+		while (pos < t.size() && std::isspace(static_cast<unsigned char>(t[pos]))) ++pos;
+		const size_t start = pos;
+		while (pos < t.size() && std::isalpha(static_cast<unsigned char>(t[pos]))) ++pos;
+		const std::string unit = t.substr(start, pos - start);
+		if (unit.compare(0, 4, "hour") == 0) total += n * 3600;
+		else if (unit.compare(0, 3, "min") == 0) total += n * 60;
+		else if (unit.compare(0, 3, "sec") == 0) total += n;
+		else continue; // unknown word: skip
+		any = true;
+	}
+	return any ? static_cast<int>(total) : -1;
+}
+
+double parseConvergedPercent(const std::string& logLine) {
+	const std::string t = lower(logLine);
+	const size_t tail = t.find("% of image converged");
+	if (tail == std::string::npos) return -1;
+	size_t b = tail;
+	while (b > 0 && (std::isdigit(static_cast<unsigned char>(t[b - 1])) || t[b - 1] == '.')) --b;
+	if (b == tail) return -1;
+	return std::atof(t.substr(b, tail - b).c_str());
+}
+
+bool isConvergenceReached(const std::string& logLine) {
+	return lower(logLine).find("convergence threshold reached") != std::string::npos;
+}
+
+double percentOf(double convergedPercent, double target) {
+	if (convergedPercent <= 0 || target <= 0) return -1;
+	return std::min(100.0, convergedPercent / target * 100.0);
+}
+
+std::string toEventJson(const std::string& requestId, const Reading& r) {
+	std::string j = "{\"request_id\":\"" + jsonEscape(requestId) + "\"";
+	j += ",\"percent\":" + (r.percent < 0 ? std::string("0") : fixed2(r.percent));
+	if (!r.phase.empty()) j += ",\"phase\":\"" + jsonEscape(r.phase) + "\"";
+	if (r.iteration >= 0) j += ",\"iteration\":" + std::to_string(r.iteration);
+	if (r.elapsedS >= 0) j += ",\"elapsed_s\":" + std::to_string(r.elapsedS);
+	if (r.convergedPercent >= 0) j += ",\"converged_percent\":" + fixed2(r.convergedPercent);
+	return j + "}";
+}
+
+} // namespace IrayProgress

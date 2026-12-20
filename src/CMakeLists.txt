@@ -18,6 +18,7 @@ add_library(DazScriptServer SHARED
 	RenderJobs.cpp
 	RenderScriptBuilder.cpp
 	RenderProgressBroker.cpp
+	IrayProgress.cpp
 	AsyncRequestManager.cpp
 	AuthenticationService.cpp
 	RateLimiterService.cpp
