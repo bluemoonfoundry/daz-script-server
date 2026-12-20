@@ -36,9 +36,10 @@ export interface RenderBaseSpec {
 /**
  * Payload of a `"progress"` SSE event. The Iray fields (`phase`, `iteration`,
  * `elapsed_s`, `converged_percent`) are optional and only present when the
- * plugin can report them.
+ * plugin can report them. Declared as a type alias (not an interface) so it
+ * stays assignable to `(data: Record<string, unknown>) => void` callbacks.
  */
-export interface RenderProgress {
+export type RenderProgress = {
   request_id: string;
   percent: number;
   frame?: number;
@@ -47,7 +48,7 @@ export interface RenderProgress {
   iteration?: number;
   elapsed_s?: number;
   converged_percent?: number;
-}
+};
 
 /** Result of a single render operation. */
 export interface RenderResult {
