@@ -33,6 +33,22 @@ export interface RenderBaseSpec {
   engine?: string;
 }
 
+/**
+ * Payload of a `"progress"` SSE event. The Iray fields (`phase`, `iteration`,
+ * `elapsed_s`, `converged_percent`) are optional and only present when the
+ * plugin can report them.
+ */
+export interface RenderProgress {
+  request_id: string;
+  percent: number;
+  frame?: number;
+  total_frames?: number;
+  phase?: string;
+  iteration?: number;
+  elapsed_s?: number;
+  converged_percent?: number;
+}
+
 /** Result of a single render operation. */
 export interface RenderResult {
   success: boolean;
@@ -96,7 +112,7 @@ async function waitRenderSse(
   client: DazClient,
   requestId: string,
   timeoutMs: number,
-  onProgress?: (data: Record<string, unknown>) => void,
+  onProgress?: (data: RenderProgress) => void,
 ): Promise<RenderResult> {
   const deadline = Date.now() + timeoutMs;
 
@@ -125,7 +141,7 @@ async function waitRenderSse(
           throw new RenderError((parsed.error as string) ?? "Render failed", requestId);
         }
         if (event === "progress" && onProgress !== undefined) {
-          onProgress(parsed);
+          onProgress(parsed as unknown as RenderProgress);
         }
       }
     }
@@ -198,7 +214,7 @@ export interface RenderCallOptions {
   /** Maximum milliseconds to wait when `wait` is `true`. Default `300000` (5 minutes). */
   timeoutMs?: number;
   /** Optional callback invoked with each `"progress"` SSE event's raw payload while waiting. */
-  onProgress?: (data: Record<string, unknown>) => void;
+  onProgress?: (data: RenderProgress) => void;
 }
 
 /**

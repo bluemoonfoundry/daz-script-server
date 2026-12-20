@@ -79,6 +79,7 @@ export type {
   FigureMorphs,
   RenderBaseSpec,
   RenderCallOptions,
+  RenderProgress,
   RenderResult,
   RenderVariantSpec,
   RenderVariantsOptions,
