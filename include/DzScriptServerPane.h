@@ -223,6 +223,10 @@ public:
 	std::string getHealthJson() const;
 	std::string getMetricsJson() const;
 
+	// Iray "Rendering Converged Ratio" as a percent (Daz default 95), or -1 if
+	// it cannot be read. MAIN THREAD ONLY (touches the render manager).
+	double      convergenceTarget() const;
+
 	// Main-thread busy state — called from HTTP threads (lock-free atomic read via SceneEventBroker)
 	bool        isMainThreadBusy() const;
 	// Modal dialog state — sampled on the main thread by pollProgressBusy();
