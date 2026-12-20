@@ -33,6 +33,26 @@ bool isConvergenceReached(const std::string& logLine);
 // min(100, converged / target * 100); -1 if either is <= 0.
 double percentOf(double convergedPercent, double target);
 
+// Follows the growing Daz log and reports the newest "% of image converged"
+// value. Only bytes appended since the previous call are read. A file that is
+// missing, unreadable or shrinks below the remembered offset (truncation or
+// rotation) marks the tail dead; it then returns the last known value forever.
+class LogTail {
+public:
+	explicit LogTail(const std::string& path);
+
+	// Newest convergence percent seen so far; -1 if none.
+	double latestConverged();
+	bool dead() const { return m_dead; }
+
+private:
+	std::string m_path;
+	long long m_offset = 0;
+	std::string m_partial; // trailing text with no newline yet
+	double m_last = -1;
+	bool m_dead = false;
+};
+
 // Always request_id and percent (0 when r.percent < 0); other fields only
 // when set.
 std::string toEventJson(const std::string& requestId, const Reading& r);

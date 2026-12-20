@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 
 namespace IrayProgress {
 
@@ -129,6 +130,46 @@ std::string toEventJson(const std::string& requestId, const Reading& r) {
 	if (r.elapsedS >= 0) j += ",\"elapsed_s\":" + std::to_string(r.elapsedS);
 	if (r.convergedPercent >= 0) j += ",\"converged_percent\":" + fixed2(r.convergedPercent);
 	return j + "}";
+}
+
+LogTail::LogTail(const std::string& path) : m_path(path) {
+	std::ifstream f(m_path, std::ios::binary | std::ios::ate);
+	if (!f) {
+		m_dead = true;
+		return;
+	}
+	m_offset = static_cast<long long>(f.tellg());
+}
+
+double LogTail::latestConverged() {
+	if (m_dead) return m_last;
+	std::ifstream f(m_path, std::ios::binary | std::ios::ate);
+	if (!f) {
+		m_dead = true;
+		return m_last;
+	}
+	const long long size = static_cast<long long>(f.tellg());
+	if (size < m_offset) {
+		m_dead = true;
+		return m_last;
+	}
+	if (size == m_offset) return m_last;
+
+	std::string chunk(static_cast<size_t>(size - m_offset), '\0');
+	f.seekg(static_cast<std::streamoff>(m_offset));
+	f.read(&chunk[0], static_cast<std::streamsize>(chunk.size()));
+	chunk.resize(static_cast<size_t>(f.gcount()));
+	m_offset += static_cast<long long>(chunk.size());
+
+	m_partial += chunk;
+	size_t start = 0, nlPos;
+	while ((nlPos = m_partial.find('\n', start)) != std::string::npos) {
+		const double v = parseConvergedPercent(m_partial.substr(start, nlPos - start));
+		if (v >= 0) m_last = v;
+		start = nlPos + 1;
+	}
+	m_partial.erase(0, start);
+	return m_last;
 }
 
 } // namespace IrayProgress

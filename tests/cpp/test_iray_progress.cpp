@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 using namespace IrayProgress;
@@ -90,7 +92,63 @@ static void testJson() {
 	CHECK(has(j, "\"percent\":96.27"));
 }
 
+static const char* kRend = "2026-12-20 10:04:02.987 Iray [INFO] - IRAY:RENDER ::   1.0   IRAY   rend ";
+
+static std::string convLine(const char* pct) {
+	return std::string(kRend) + "progr: " + pct + "% of image converged\n";
+}
+
+static void writeFile(const std::string& path, const std::string& text, bool append) {
+	std::ofstream f(path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+	f << text;
+}
+
+static void testLogTail() {
+	const std::string path =
+		(std::filesystem::temp_directory_path() / "iray_progress_logtail_test.log").string();
+	std::filesystem::remove(path);
+
+	// Missing file: dead, no value.
+	{
+		LogTail t(path);
+		CHECK(t.dead());
+		CHECK(t.latestConverged() == -1);
+	}
+
+	// Lines before construction are ignored.
+	writeFile(path, convLine("50.00"), false);
+	LogTail t(path);
+	CHECK(!t.dead());
+	CHECK(t.latestConverged() == -1);
+
+	// Two appended convergence lines: the second wins.
+	writeFile(path, convLine("60.10") + convLine("70.20"), true);
+	CHECK(near(t.latestConverged(), 70.20));
+
+	// Unrelated lines keep the last value.
+	writeFile(path, "2026-12-20 10:04:03.000 Daz [INFO] - something else\n", true);
+	CHECK(near(t.latestConverged(), 70.20));
+
+	// A line split across two reads still parses.
+	const std::string full = convLine("80.30");
+	writeFile(path, full.substr(0, 40), true);
+	CHECK(near(t.latestConverged(), 70.20));
+	writeFile(path, full.substr(40), true);
+	CHECK(near(t.latestConverged(), 80.30));
+	CHECK(!t.dead());
+
+	// Truncation below the offset: dead, last value kept.
+	writeFile(path, "short\n", false);
+	CHECK(near(t.latestConverged(), 80.30));
+	CHECK(t.dead());
+	writeFile(path, convLine("99.00"), true);
+	CHECK(near(t.latestConverged(), 80.30));
+
+	std::filesystem::remove(path);
+}
+
 int main() {
+	testLogTail();
 	testParseLabel();
 	testElapsed();
 	testLog();
