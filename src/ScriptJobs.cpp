@@ -464,8 +464,10 @@ void DzScriptServerPane::processNextAsyncRequest()
 	const qint64 queueWaitMs = m_pAsyncMgr->queueWaitMs(id);
 
 	const bool isRender = id.startsWith("rnd-");
-	if (isRender && m_pRenderProgress)
+	if (isRender && m_pRenderProgress) {
 		m_pRenderProgress->notifyStarted(id);
+		beginIrayProgress(id);
+	}
 
 	// Execute the script on the main thread (same path as sync handler)
 	m_sCurrentRenderId = isRender ? id : QString();
@@ -491,6 +493,7 @@ void DzScriptServerPane::processNextAsyncRequest()
 	const bool succeeded = executed && !wasCancelled && renderError.isEmpty();
 
 	if (isRender && m_pRenderProgress) {
+		endIrayProgress(id);
 		if (succeeded) {
 			// markCompleted() declared the render's files (every frame for an
 			// animation), so size those rather than the {frame} template path.

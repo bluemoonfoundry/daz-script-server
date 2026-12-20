@@ -532,6 +532,7 @@ HttpResult DzScriptServerPane::handleAsyncRenderAnimationEnqueue(const QByteArra
             ErrorCode::SERVER_UNAVAILABLE, JsonStd::qstrToStd(sr.error))));
 
     m_pRenderProgress->setOutputPath(sr.id, outputPath);
+    m_pRenderProgress->markAnimation(sr.id);
 
     appendLog(QString("[%1] [ANIMATION RENDER QUEUED] frames:%2-%3 output:%4 -> %5")
         .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))
