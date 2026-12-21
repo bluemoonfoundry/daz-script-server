@@ -59,6 +59,24 @@ jobs:
       - name: mypy dazpy
         run: mypy dazpy
 
+  native-tests:
+    name: Native C++ tests (CTest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # tests/cpp needs no Daz SDK. The lifecycle tests compile the real
+      # AsyncRequestManager against Qt6 Core only, from the distro package.
+      - name: Install Qt6 Core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qt6-base-dev
+      - name: Configure
+        run: cmake -S tests/cpp -B build-tests -DCMAKE_BUILD_TYPE=Release -DDAZ_REQUIRE_QT_TESTS=ON
+      - name: Build
+        run: cmake --build build-tests --parallel
+      - name: Run CTest
+        run: ctest --test-dir build-tests --output-on-failure
+
   daz-ts:
     name: daz-ts build, type-check and unit tests
     uses: ./.github/workflows/build-daz-ts.yml

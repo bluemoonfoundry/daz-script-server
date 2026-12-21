@@ -32,6 +32,8 @@ LIVE_TEST_FILES = frozenset({
     "test_recipe_live.py",                  # scene recipes against DAZ Studio
     "test_shots_live.py",                   # shots / shot_library against DAZ Studio
     "test_scene_check_live.py",             # scene check + Iray render; clears the scene
+    "test_render_cull_live.py",             # frustum culling against DAZ Studio
+    "test_render_local_dims_live.py",       # per-render dimensions against DAZ Studio
     "test_comfyui_enhance_integration.py",  # DAZ Studio + ComfyUI when reachable
     "test_sprite_matrix_integration.py",    # DAZ Studio when reachable
     "test_performance.py",                  # load test; parse_args() at import
