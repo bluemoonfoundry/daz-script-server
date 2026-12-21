@@ -449,17 +449,15 @@ void DzScriptServerPane::processNextAsyncRequest()
 	QVariantMap args;
 	if (!m_pAsyncMgr->dequeueNext(id, scriptText, scriptFile, args)) return;
 
-	// Request may have been cancelled while queued
-	if (m_pAsyncMgr->isCancelRequested(id)) {
-		m_pAsyncMgr->markCancelled(id, "Cancelled before execution started");
-		if (id.startsWith("rnd-"))
-			endProgressOfCancelledRender(id);
+	// Cancelled between dequeue and start: cancelJson() already marked it
+	// CANCELLED (and ended a render's progress stream), so just skip it. The
+	// check and the QUEUED -> RUNNING move are one atomic step, so a cancel can
+	// never be answered "cancelled" and then have the job run anyway.
+	if (!m_pAsyncMgr->markRunning(id)) {
 		m_pAsyncMgr->clearCurrent();
 		QMetaObject::invokeMethod(this, "processNextAsyncRequest", Qt::QueuedConnection);
 		return;
 	}
-
-	m_pAsyncMgr->markRunning(id);
 	QTime wallClock = QTime::currentTime();
 	const qint64 queueWaitMs = m_pAsyncMgr->queueWaitMs(id);
 
