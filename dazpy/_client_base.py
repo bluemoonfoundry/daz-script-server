@@ -228,6 +228,7 @@ def _dialog_rule_path(title: str) -> str:
     """Path for ``DELETE /dialog/rules?title=...``; refuses an empty title."""
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title must be a non-empty string")
+    # sdk-route: DELETE /dialog/rules
     return "/dialog/rules?title=" + urllib.parse.quote(title.strip(), safe="")
 
 
@@ -330,7 +331,9 @@ def _cancel_route(request_id: str) -> tuple[str, str]:
     """``(method, path)`` that cancels *request_id*: renders (``rnd-``) have
     their own cancel route, scripts are deleted."""
     if request_id.startswith("rnd-"):
+        # sdk-route: POST /render/{id}/cancel
         return "post", f"/render/{request_id}/cancel"
+    # sdk-route: DELETE /requests/{id}
     return "delete", f"/requests/{request_id}"
 
 

@@ -26,7 +26,8 @@ report are still printed/written first.
 
 ``--sdk-report FILE`` writes a Markdown table of which documented operations
 each SDK calls (``-`` for stdout). Gaps in SDK coverage are reported, not
-failures.
+failures. Calls whose path a helper builds can be declared with a
+``sdk-route: METHOD /path`` comment (see ``SDK_ROUTE_RE``).
 
 Usage:
   python scripts/check_openapi_parity.py
@@ -216,12 +217,26 @@ TS_SSE_RE = re.compile(r'`\$\{this\.baseUrl\}(' + _ROUTE_PATH + r'[^`]*)`')
 _FETCH_METHOD_RE = re.compile(r"""method:\s*["'](\w+)["']""")
 
 
+# A call whose path is built indirectly (a helper picks the method/path, a
+# variable holds the URL) can't be matched by the regexes above. Mark it with a
+# comment on or next to the call site, one per route:
+#   # sdk-route: DELETE /requests/{id}      (Python)
+#   // sdk-route: DELETE /requests/{id}     (TypeScript)
+# The annotated route counts as called and is checked against openapi.yaml.
+SDK_ROUTE_RE = re.compile(
+    r'(?:#|//)\s*sdk-route:\s*(GET|POST|PUT|DELETE|PATCH)\s+(' + _ROUTE_PATH + r'\S*)')
+
+
 def sdk_calls(src_dir: Path, pattern: str, call_re, sse_re) -> dict[Route, list[str]]:
     calls: dict[Route, list[str]] = {}
     for f in sorted(src_dir.rglob(pattern)):
         text = f.read_text(encoding="utf-8", errors="replace")
         rel = f.relative_to(ROOT).as_posix()
         for m in call_re.finditer(text):
+            line = text.count("\n", 0, m.start()) + 1
+            key = (m.group(1).upper(), normalize(m.group(2)))
+            calls.setdefault(key, []).append(f"{rel}:{line}")
+        for m in SDK_ROUTE_RE.finditer(text):
             line = text.count("\n", 0, m.start()) + 1
             key = (m.group(1).upper(), normalize(m.group(2)))
             calls.setdefault(key, []).append(f"{rel}:{line}")

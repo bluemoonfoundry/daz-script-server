@@ -6,6 +6,19 @@ All notable changes to DazScript Server are documented here.
 
 ### Added
 
+- **daz-ts: retry identity and modal-dialog recovery.** The async execute and
+  render submit methods take `idempotencyKey` / `correlationId` (sent as
+  `Idempotency-Key` / `X-Correlation-Id`). New `dialog()`, `respondToDialog()`,
+  `dialogRules()`, `addDialogRule()` and `removeDialogRule()`; `423
+  MODAL_BLOCKED` raises `ModalBlockedError` (`modal`, `title`, `buttons`) and
+  other unmapped error bodies from these routes raise `ServerResponseError`.
+  Submit methods now throw on `IDEMPOTENCY_KEY_REUSED` / `_IN_FLIGHT` instead
+  of returning an empty `request_id`. Also new in daz-ts: the registered-script
+  family (`registerScript`, `listScripts`, `deleteScript`, `executeRegistered`,
+  `executeRegisteredAsyncSubmit`) and identity options on `executeBatchAsync`.
+- **`check_openapi_parity.py` counts indirectly built SDK calls.** A
+  `sdk-route: METHOD /path` comment declares them; dazpy's cancel and dialog
+  rule delete helpers are annotated, so its report is 30/30 (was 27/30).
 - **Live Iray render progress on `GET /render/{id}/progress`.** For a
   single-frame Iray render the `progress` event keeps `request_id` and
   `percent` and gains optional `phase` (string, e.g. `"Iteration"` or

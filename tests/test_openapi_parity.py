@@ -191,6 +191,24 @@ class TestParity(unittest.TestCase):
         self.assertIn(("POST", "/brand-new/thing"), calls)
         self.assertIn(("GET", "/other/{}/events"), calls)
 
+    def test_sdk_route_annotation_counts_indirect_calls(self):
+        src = Path(self.tmp.name) / "sdk"
+        src.mkdir()
+        (src / "c.py").write_text('# sdk-route: DELETE /requests/{id}\nx = 1\n', encoding="utf-8")
+        (src / "c.ts").write_text('// sdk-route: POST /render/{id}/cancel\n', encoding="utf-8")
+        with mock.patch.object(parity, "ROOT", Path(self.tmp.name)):
+            py = parity.sdk_calls(src, "*.py", parity.DAZPY_CALL_RE, parity.DAZPY_SSE_RE)
+            ts = parity.sdk_calls(src, "*.ts", parity.TS_CALL_RE, parity.TS_SSE_RE)
+        self.assertIn(("DELETE", "/requests/{}"), py)
+        self.assertIn(("POST", "/render/{}/cancel"), ts)
+
+    def test_real_sdks_cover_every_operation_but_known_gaps(self):
+        """dazpy's three path-building calls are annotated, so it reports 30/30."""
+        errors, ops, sdks = parity.check({})
+        self.assertEqual(errors, [])
+        self.assertEqual(set(ops) - set(sdks["dazpy"]), set())
+        self.assertEqual(set(ops) - set(sdks["daz-ts"]), set())
+
 
 class TestMainLiveFailure(unittest.TestCase):
     """W37 (yau7.7.4): a failed --live fetch must not hide static results."""

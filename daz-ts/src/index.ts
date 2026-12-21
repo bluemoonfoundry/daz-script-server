@@ -2,6 +2,9 @@ export { DazClient } from "./client.js";
 export type {
   DazClientOptions,
   RetryOptions,
+  JobIdentityOptions,
+  DialogState,
+  DialogRespondResult,
   RenderSubmitOptions,
   CapabilityRoute,
   Artifact,
@@ -28,12 +31,14 @@ export {
   DazError,
   DazTimeoutError,
   MaterialError,
+  ModalBlockedError,
   NodeNotFoundError,
   RenderError,
   ArtifactError,
   ScriptError,
   ScriptRuntimeError,
   ScriptSyntaxError,
+  ServerResponseError,
   StudioBusyError,
 } from "./exceptions.js";
 

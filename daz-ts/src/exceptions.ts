@@ -186,3 +186,55 @@ export class ArtifactError extends DazError {
     this.errorCode = errorCode;
   }
 }
+
+/**
+ * A server `ErrorResponse` with no more specific class (for example the 409
+ * answers of `/dialog/respond`: `NO_MODAL_DIALOG`, `DIALOG_CHANGED`,
+ * `DIALOG_BUTTON_UNAVAILABLE`, or `IDEMPOTENCY_KEY_REUSED` on a job submit).
+ */
+export class ServerResponseError extends DazError {
+  /** HTTP status code of the rejection. */
+  readonly statusCode: number;
+  /** The server's `error_code`, or `""` when the body had none. */
+  readonly errorCode: string;
+  /** Optional structured detail from the server response. */
+  readonly detail: string;
+  /** True when the server says an identical retry may succeed. */
+  readonly retryable: boolean;
+
+  constructor(message: string, statusCode: number, errorCode = "", detail = "", retryable = false) {
+    super(message);
+    this.statusCode = statusCode;
+    this.errorCode = errorCode;
+    this.detail = detail;
+    this.retryable = retryable;
+  }
+}
+
+/**
+ * Raised on HTTP 423 `MODAL_BLOCKED`: DAZ Studio is waiting on a modal dialog,
+ * so nothing that needs its main thread can run until it is answered. Read the
+ * dialog from {@link ModalBlockedError.modal} and answer it with
+ * `DazClient.respondToDialog`.
+ */
+export class ModalBlockedError extends ServerResponseError {
+  /** Dialog snapshot (`class_name`, `title`, `message`, `buttons`, `duration_ms`), or `{}` if the server sent none. */
+  readonly modal: Record<string, unknown>;
+
+  constructor(message: string, modal: unknown = undefined, detail = "") {
+    super(message, 423, "MODAL_BLOCKED", detail);
+    this.modal = typeof modal === "object" && modal !== null && !Array.isArray(modal) ? { ...(modal as Record<string, unknown>) } : {};
+  }
+
+  /** The dialog's window title ("" if unknown). */
+  get title(): string {
+    const t = this.modal.title;
+    return typeof t === "string" ? t : "";
+  }
+
+  /** The dialog's button labels, as `respondToDialog` accepts them. */
+  get buttons(): string[] {
+    const b = this.modal.buttons;
+    return Array.isArray(b) ? b.map(String) : [];
+  }
+}
