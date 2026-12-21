@@ -3,6 +3,7 @@
 // functions can be unit-tested standalone (tests/cpp/test_iray_progress.cpp).
 #pragma once
 
+#include <filesystem>
 #include <string>
 
 namespace IrayProgress {
@@ -40,13 +41,16 @@ double percentOf(double convergedPercent, double target);
 class LogTail {
 public:
 	explicit LogTail(const std::string& path);
+	// Wide path, so a non-ASCII Windows profile name opens correctly.
+	explicit LogTail(const std::wstring& path);
 
 	// Newest convergence percent seen so far; -1 if none.
 	double latestConverged();
 	bool dead() const { return m_dead; }
 
 private:
-	std::string m_path;
+	void open();
+	std::filesystem::path m_path;
 	long long m_offset = 0;
 	std::string m_partial; // trailing text with no newline yet
 	double m_last = -1;

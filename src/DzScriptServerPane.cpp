@@ -1247,6 +1247,14 @@ void DzScriptServerPane::pollProgressBusy()
 // Animation renders keep their frame-boundary progress; renders started from
 // Studio's own UI have no request id and are unsupported: they get nothing.
 
+// QString -> std::wstring without QString::toStdWString, which the Daz Qt
+// build does not export (its wchar_t differs). On Windows wchar_t is UTF-16.
+static std::wstring wideFromQString(const QString& s)
+{
+	const ushort* u = s.utf16();
+	return std::wstring(reinterpret_cast<const wchar_t*>(u), static_cast<size_t>(s.length()));
+}
+
 // Daz's log for the Studio this plugin was built for. SDK 4 plugins load only
 // into Studio 4 (Studio4\log.txt) and SDK 6 plugins only into Studio 6
 // (Studio6\log.txt), so the compile-time SDK major picks the folder without
@@ -1259,9 +1267,16 @@ QString DzScriptServerPane::irayLogPath() const
 #else
 	const char* studioDir = "Studio4";
 #endif
-	const QByteArray appData = qgetenv("APPDATA");
+#if QT_VERSION >= QT_VERSION_CHECK(5, 1, 0)
+	const QString appData = qEnvironmentVariable("APPDATA");
+#else
+	// Qt 4 (SDK 4) has no qEnvironmentVariable; read the wide environment so a
+	// non-ASCII profile name survives.
+	const wchar_t* wide = _wgetenv(L"APPDATA");
+	const QString appData = wide ? QString::fromUtf16(reinterpret_cast<const ushort*>(wide)) : QString();
+#endif
 	if (appData.isEmpty()) return QString();
-	const QString path = QDir::fromNativeSeparators(QString::fromLocal8Bit(appData.constData()))
+	const QString path = QDir::fromNativeSeparators(appData)
 		+ "/DAZ 3D/" + studioDir + "/log.txt";
 	return QFileInfo(path).isFile() ? path : QString();
 }
@@ -1273,7 +1288,7 @@ void DzScriptServerPane::beginIrayProgress(const QString& requestId)
 		const QString path = irayLogPath();
 		if (!path.isEmpty())
 			m_irayTails[requestId] = std::make_shared<IrayProgress::LogTail>(
-				std::string(path.toUtf8().constData()));
+				wideFromQString(path));
 		m_irayTargetFor.clear();
 		m_irayTarget = -1;
 		m_lastIraySampleMs = 0;

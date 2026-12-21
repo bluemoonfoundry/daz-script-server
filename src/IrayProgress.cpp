@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <charconv>
 #include <cstdlib>
 #include <fstream>
 
@@ -46,9 +47,10 @@ std::string jsonEscape(const std::string& s) {
 }
 
 std::string fixed2(double v) {
+	// to_chars never consults the C locale, unlike snprintf.
 	char buf[64];
-	std::snprintf(buf, sizeof buf, "%.2f", v);
-	return buf;
+	const auto r = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, 2);
+	return std::string(buf, r.ptr);
 }
 
 } // namespace
@@ -110,7 +112,9 @@ double parseConvergedPercent(const std::string& logLine) {
 	size_t b = tail;
 	while (b > 0 && (std::isdigit(static_cast<unsigned char>(t[b - 1])) || t[b - 1] == '.')) --b;
 	if (b == tail) return -1;
-	return std::atof(t.substr(b, tail - b).c_str());
+	double v = 0;
+	const auto r = std::from_chars(t.data() + b, t.data() + tail, v);
+	return r.ec == std::errc() ? v : -1;
 }
 
 bool isConvergenceReached(const std::string& logLine) {
@@ -132,7 +136,11 @@ std::string toEventJson(const std::string& requestId, const Reading& r) {
 	return j + "}";
 }
 
-LogTail::LogTail(const std::string& path) : m_path(path) {
+LogTail::LogTail(const std::string& path) : m_path(path) { open(); }
+
+LogTail::LogTail(const std::wstring& path) : m_path(path) { open(); }
+
+void LogTail::open() {
 	std::ifstream f(m_path, std::ios::binary | std::ios::ate);
 	if (!f) {
 		m_dead = true;

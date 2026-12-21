@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <clocale>
 #include <string>
 
 using namespace IrayProgress;
@@ -147,7 +148,44 @@ static void testLogTail() {
 	std::filesystem::remove(path);
 }
 
+static void testWidePath() {
+	const std::filesystem::path path =
+		std::filesystem::temp_directory_path() / L"iray_progress_\u00e9_test.log";
+	std::filesystem::remove(path);
+	{ std::ofstream f(path, std::ios::binary); f << convLine("50.00"); }
+	LogTail t(path.wstring());
+	CHECK(!t.dead());
+	{ std::ofstream f(path, std::ios::binary | std::ios::app); f << convLine("61.25"); }
+	CHECK(near(t.latestConverged(), 61.25));
+	std::filesystem::remove(path);
+}
+
+static void testLocaleIndependence() {
+	const char* names[] = {"de_DE.UTF-8", "de_DE", "German_Germany.1252", "German", "fr_FR.UTF-8", "fr_FR", "French"};
+	bool set = false;
+	for (const char* n : names)
+		if (std::setlocale(LC_ALL, n)) {
+			char buf[16];
+			std::snprintf(buf, sizeof buf, "%.1f", 1.5);
+			if (buf[1] == ',') { set = true; break; }
+		}
+	if (!set) {
+		std::setlocale(LC_ALL, "C");
+		std::fprintf(stderr, "skip: no decimal-comma locale available\n");
+		return;
+	}
+	Reading r;
+	r.percent = 96.27;
+	r.convergedPercent = 91.46;
+	CHECK(has(toEventJson("x", r), "\"percent\":96.27"));
+	CHECK(has(toEventJson("x", r), "\"converged_percent\":91.46"));
+	CHECK(near(parseConvergedPercent("rend progr: 96.27% of image converged"), 96.27));
+	std::setlocale(LC_ALL, "C");
+}
+
 int main() {
+	testWidePath();
+	testLocaleIndependence();
 	testLogTail();
 	testParseLabel();
 	testElapsed();
