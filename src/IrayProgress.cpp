@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
-#include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 
@@ -47,10 +47,15 @@ std::string jsonEscape(const std::string& s) {
 }
 
 std::string fixed2(double v) {
-	// to_chars never consults the C locale, unlike snprintf.
-	char buf[64];
-	const auto r = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::fixed, 2);
-	return std::string(buf, r.ptr);
+	// Locale-independent: integer math only (no snprintf/to_chars).
+	const bool neg = v < 0;
+	long long h = std::llround((neg ? -v : v) * 100.0); // hundredths
+	std::string out = std::to_string(h / 100);
+	const int frac = static_cast<int>(h % 100);
+	out += '.';
+	out += static_cast<char>('0' + frac / 10);
+	out += static_cast<char>('0' + frac % 10);
+	return (neg && h != 0) ? "-" + out : out;
 }
 
 } // namespace
@@ -113,8 +118,25 @@ double parseConvergedPercent(const std::string& logLine) {
 	while (b > 0 && (std::isdigit(static_cast<unsigned char>(t[b - 1])) || t[b - 1] == '.')) --b;
 	if (b == tail) return -1;
 	double v = 0;
-	const auto r = std::from_chars(t.data() + b, t.data() + tail, v);
-	return r.ec == std::errc() ? v : -1;
+	// Locale-independent decimal parse: digits, optional '.', digits.
+	size_t i = b;
+	double whole = 0, frac = 0, scale = 1;
+	bool digits = false;
+	for (; i < tail && std::isdigit(static_cast<unsigned char>(t[i])); ++i) {
+		whole = whole * 10 + (t[i] - '0');
+		digits = true;
+	}
+	if (i < tail && t[i] == '.') {
+		++i;
+		for (; i < tail && std::isdigit(static_cast<unsigned char>(t[i])); ++i) {
+			scale /= 10;
+			frac += (t[i] - '0') * scale;
+			digits = true;
+		}
+	}
+	if (!digits || i != tail) return -1;
+	v = whole + frac;
+	return v;
 }
 
 bool isConvergenceReached(const std::string& logLine) {

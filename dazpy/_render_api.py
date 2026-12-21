@@ -121,8 +121,9 @@ def _wait_render_sse(
 
     *on_progress*, if given, is called with the raw ``"progress"`` event payload
     (e.g. ``{"request_id":..., "percent": 25.0, "frame": 2, "total_frames": 8}``
-    for animation renders; single-shot renders only get one such event at 0%
-    when the render starts — the DAZ SDK exposes no intra-frame percent signal).
+    for animation renders). Single-frame Iray renders may also carry the optional
+    fields ``phase``, ``iteration``, ``elapsed_s`` and ``converged_percent``;
+    there ``percent`` is an estimate and stays 0 while it is unknown).
     """
     deadline = time.monotonic() + timeout
     # An exception from on_progress is the caller's bug: re-raise it after the
@@ -241,8 +242,9 @@ def render(
             (``output_path`` containing ``{frame}``, see
             :func:`dazpy.render_animation_submit`) this includes real
             ``percent``/``frame``/``total_frames`` fields updated once per
-            frame; for single-frame renders it only fires once at 0% since
-            the DAZ SDK exposes no intra-frame progress signal.
+            frame; for single-frame Iray renders it may also carry the optional
+            ``phase``, ``iteration``, ``elapsed_s`` and ``converged_percent``
+            fields, where ``percent`` is an estimate (0 while unknown).
 
     Returns:
         A :class:`RenderResult`.

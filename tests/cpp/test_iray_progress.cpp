@@ -150,7 +150,7 @@ static void testLogTail() {
 
 static void testWidePath() {
 	const std::filesystem::path path =
-		std::filesystem::temp_directory_path() / L"iray_progress_\u00e9_test.log";
+		std::filesystem::temp_directory_path() / L"iray_\u65e5\u672c_test.log";
 	std::filesystem::remove(path);
 	{ std::ofstream f(path, std::ios::binary); f << convLine("50.00"); }
 	LogTail t(path.wstring());
