@@ -17,8 +17,8 @@ All notable changes to DazScript Server are documented here.
   never assumed). Fields are omitted when unreadable. Progress is attached
   only while exactly one server-submitted single-frame render request is
   running, not for animations, renders started from Studio's own UI, or
-  several concurrent render requests. Iray only; checked on Studio 4.24 and
-  6.26. It reads Daz's progress dialog text and log lines, which are
+  several concurrent render requests. Iray only; checked live on Studio 4.24 and
+  6.26 (see docs/LIVE_SMOKE.md). It reads Daz's progress dialog text and log lines, which are
   undocumented, and disappears quietly if Daz changes them. daz-ts exports a
   `RenderProgress` type for these fields; dazpy passes unknown fields through
   as a dict.
