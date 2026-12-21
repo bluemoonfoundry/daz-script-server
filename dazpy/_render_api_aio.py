@@ -29,14 +29,27 @@ async def _wait_render_sse_async(
     deadline = time.monotonic() + timeout
     # See _wait_render_sse: on_progress errors propagate, not "SSE unavailable".
     progress_error: BaseException | None = None
+    expired = False
 
     try:
         # aclosing: leaving the loop early (return/raise/break) closes the
         # httpx stream now, not whenever the generator is garbage-collected.
         stream = client.stream_render_progress(request_id, stream_timeout=timeout + 5.0)
         async with contextlib.aclosing(stream) as events:
-            async for event_type, data in events:
-                if time.monotonic() > deadline:
+            iterator = events.__aiter__()
+            while True:
+                # Wall-clock bound on every read: comment-only keepalives
+                # produce no parsed event, so the loop body alone can't see them.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    expired = True
+                    break
+                try:
+                    event_type, data = await asyncio.wait_for(iterator.__anext__(), remaining)
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    expired = True
                     break
                 if event_type == "complete":
                     return RenderResult(
@@ -62,6 +75,8 @@ async def _wait_render_sse_async(
         pass  # SSE unavailable — fall through to polling
     if progress_error is not None:
         raise progress_error
+    if expired:
+        raise TimeoutError(f"Render timed out after {timeout}s (request_id={request_id!r})")
 
     # Polling fallback
     while time.monotonic() < deadline:
