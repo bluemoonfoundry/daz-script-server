@@ -221,11 +221,29 @@ DzScriptServerPane::~DzScriptServerPane()
 	if (QCoreApplication::instance())
 		QCoreApplication::instance()->setProperty("DzScriptServerPane", QVariant());
 	stopServer();
+	// A join timeout leaves the listener draining. Give it one more bounded
+	// wait: handlers still hold this pane and its services.
+	if (m_pServerThread) {
+		QElapsedTimer timer;
+		timer.start();
+		while (!m_pServerThread->isFinished()
+		       && timer.elapsed() < ServerConfig::SERVER_THREAD_STOP_TIMEOUT_MS)
+			QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
+		if (m_pServerThread->isFinished())
+			releaseDrainedServer();
+	}
 	saveSettings();
-	// Not a QObject child: delete it ourselves, after stopServer() has
-	// cancelled its jobs and no HTTP worker can reach it.
-	delete m_pAsyncMgr;
-	m_pAsyncMgr = nullptr;
+	if (m_pServerThread) {
+		// Still draining: a worker may yet call into the async manager, so leak
+		// it (and the server state) rather than free memory a thread is using.
+		// The process is on its way out; this is the safe side of the trade.
+		m_pAsyncMgr = nullptr;
+	} else {
+		// Not a QObject child: delete it ourselves, after stopServer() has
+		// cancelled its jobs and no HTTP worker can reach it.
+		delete m_pAsyncMgr;
+		m_pAsyncMgr = nullptr;
+	}
 	DzScriptDeleter::cleanup(m_pPersistentScript);
 }
 
@@ -438,7 +456,7 @@ void DzScriptServerPane::startServer()
 		m_pServer,
 		std::string(m_hostUtf8.constData()),
 		m_nPort,
-		this);
+		nullptr);   // no Qt parent: ~DzScriptServerPane must not delete a still-running QThread
 
 	// Check if port is available before starting
 	if (!m_pServer->is_valid()) {
@@ -524,18 +542,39 @@ void DzScriptServerPane::teardownServer()
 
 	if (!joined) {
 		// terminate() would kill a thread that may hold locks (undefined
-		// behaviour). Leak the thread, server and brokers instead: still-running
-		// handlers keep valid pointers. A restart builds new ones.
-		appendLog("[WARN] Server thread did not stop within the timeout; leaking it "
-		          "rather than terminating it. Restart DAZ Studio if the port stays in use.");
-		m_pServerThread = nullptr;
-		m_pServer = nullptr;
-		m_pRenderProgress = nullptr;
-		m_pEventBroker = nullptr;
+		// behaviour), and freeing the server or brokers now would pull them out
+		// from under handlers that are still running. Keep ownership of all of
+		// it: startServer() refuses to run while m_pServerThread is set, and
+		// reapDrainedServer() frees everything once the thread finally exits.
+		appendLog("[WARN] Server thread did not stop within the timeout; it is still "
+		          "draining. Start is blocked until it exits.");
+		scheduleDrainReap();
 		return;
 	}
 
-	// 4. run() has returned and every handler thread is joined: free it all.
+	releaseDrainedServer();
+}
+
+void DzScriptServerPane::scheduleDrainReap()
+{
+	QTimer::singleShot(1000, this, SLOT(reapDrainedServer()));
+}
+
+void DzScriptServerPane::reapDrainedServer()
+{
+	if (!m_pServerThread)
+		return;
+	if (!m_pServerThread->isFinished()) {
+		scheduleDrainReap();
+		return;
+	}
+	releaseDrainedServer();
+	appendLog("Server thread finished draining; a new server can be started.");
+}
+
+void DzScriptServerPane::releaseDrainedServer()
+{
+	// run() has returned and every handler thread is joined: free it all.
 	delete m_pServerThread;
 	m_pServerThread = nullptr;
 	delete m_pServer;

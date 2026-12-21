@@ -320,13 +320,19 @@ private slots:
 	void processNextAsyncRequest();
 	void cleanupExpiredRequests();
 	void killRenderOnMainThread();
+	// Polls a listener that outlived the stop timeout; frees it once it exits.
+	void reapDrainedServer();
 
 private:
 	// Stops brokers and the HTTP server, joins the listen thread (pumping
 	// non-input events so blocked main-thread calls can finish), then frees
-	// thread, server and brokers. On join timeout they are leaked, never
+	// thread, server and brokers. On join timeout the pane keeps owning them (and refuses to start) until they drain; never
 	// terminate()d. Used by stopServer() and by a failed bind in startServer().
 	void teardownServer();
+	// Free the joined listener, server and brokers (everything teardownServer
+	// owns). Only valid once the listen thread has exited.
+	void releaseDrainedServer();
+	void scheduleDrainReap();
 
 	void   setupRoutes();
 	// Job routes (execute, async submit, render submit): write chain, then
