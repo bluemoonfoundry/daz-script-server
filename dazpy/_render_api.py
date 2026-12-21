@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -103,9 +104,24 @@ def _base_to_dict(b: RenderBase) -> dict:
     return d
 
 
-def _parse_sse_events(response: Any):
+def _lines_until(lines: Any, deadline: float):
+    """Yield raw SSE lines, stopping once the wall-clock *deadline* passes.
+
+    Checked per line (not per parsed event) so a stream of only ``: keepalive``
+    comments cannot outlive the deadline.
+    """
+    for line in lines:
+        if time.monotonic() > deadline:
+            return
+        yield line
+
+
+def _parse_sse_events(response: Any, deadline: float | None = None):
     """Yield ``(event_type, data_dict)`` pairs from a streaming SSE response."""
-    return iter_sse_events(response.iter_lines())
+    lines = response.iter_lines()
+    if deadline is not None:
+        lines = _lines_until(lines, deadline)
+    return iter_sse_events(lines)
 
 
 def _wait_render_sse(
@@ -129,14 +145,21 @@ def _wait_render_sse(
     # An exception from on_progress is the caller's bug: re-raise it after the
     # stream is closed rather than treating it as "SSE unavailable".
     progress_error: BaseException | None = None
+    expired = False
 
     # Try SSE first — it delivers the complete event with file_size_bytes.
     try:
         resp = client.stream_render_progress(request_id, stream_timeout=timeout + 5.0)
         if resp is not None:
+            # A silent stream blocks inside the read, so a timer closes it at
+            # the deadline; the per-line check covers a comment-only stream.
+            watchdog = threading.Timer(max(0.0, deadline - time.monotonic()), resp.close)
+            watchdog.daemon = True
+            watchdog.start()
             try:
-                for event_type, data in _parse_sse_events(resp):
+                for event_type, data in _parse_sse_events(resp, deadline):
                     if time.monotonic() > deadline:
+                        expired = True
                         break
                     if event_type == "complete":
                         return RenderResult(
@@ -156,7 +179,10 @@ def _wait_render_sse(
                         except Exception as exc:
                             progress_error = exc
                             break
+                # The stream ended or was cut by the watchdog/line check.
+                expired = expired or time.monotonic() >= deadline
             finally:
+                watchdog.cancel()
                 resp.close()
     except (RenderError, TimeoutError):
         raise
@@ -164,6 +190,8 @@ def _wait_render_sse(
         pass  # SSE unavailable — fall through to polling
     if progress_error is not None:
         raise progress_error
+    if expired or time.monotonic() >= deadline:
+        raise TimeoutError(f"Render timed out after {timeout}s (request_id={request_id!r})")
 
     # Polling fallback
     while time.monotonic() < deadline:
