@@ -43,7 +43,7 @@ static void runToCompletion(AsyncRequestManager& m, const QString& id, bool ok =
 	QVariantMap args;
 	CHECK(m.dequeueNext(got, script, file, args));
 	CHECK(got == id);
-	m.markRunning(id);
+	CHECK(m.markRunning(id));
 	bool wasCancelled = false;
 	QString renderError;
 	m.markCompleted(id, ok, QVariant(1), QStringList(), ok ? QString() : QString::fromLatin1("boom"),
@@ -61,7 +61,7 @@ static void testHappyPath() {
 	CHECK(m.dequeueNext(got, script, file, args));
 	CHECK(got == id);
 	CHECK(script == QString::fromLatin1("1"));
-	m.markRunning(id);
+	CHECK(m.markRunning(id));
 	CHECK(has(statusOf(m, id), "\"status\":\"running\""));
 
 	bool wasCancelled = true;
@@ -105,7 +105,7 @@ static void testCancelRunning() {
 	QString got, script, file;
 	QVariantMap args;
 	CHECK(m.dequeueNext(got, script, file, args));
-	m.markRunning(id);
+	CHECK(m.markRunning(id));
 
 	CHECK(m.cancelJson(id.toStdString(), "127.0.0.1").first == 200);
 	CHECK(m.isCancelRequested(id));
@@ -122,18 +122,23 @@ static void testCancelRunning() {
 }
 
 static void testCancelBeforeStartedIsSkipped() {
-	// Cancel lands after the dequeue but before markRunning, the path the pane
-	// takes in processNextAsyncRequest().
+	// Cancel lands after the dequeue but before the job starts (the window in
+	// processNextAsyncRequest()). The client is told "cancelled", so the job
+	// must not start and must not be revived to RUNNING (daz-script-server-ia6j).
 	AsyncRequestManager m(nullptr);
 	QString id = submitScript(m);
 	QString got, script, file;
 	QVariantMap args;
 	CHECK(m.dequeueNext(got, script, file, args));
 	CHECK(m.cancelJson(id.toStdString(), "127.0.0.1").first == 200);
-	CHECK(m.isCancelRequested(id));
-	m.markCancelled(id, QString::fromLatin1("Cancelled before execution started"));
-	m.clearCurrent();
 	CHECK(has(statusOf(m, id), "\"status\":\"cancelled\""));
+	CHECK(!m.markRunning(id));
+	CHECK(has(statusOf(m, id), "\"status\":\"cancelled\""));
+	m.clearCurrent();
+	// The queue moves on to the next job.
+	QString next = submitScript(m);
+	CHECK(m.dequeueNext(got, script, file, args) && got == next);
+	CHECK(m.markRunning(next));
 }
 
 static void testFailedJob() {
@@ -168,7 +173,7 @@ static void testCancelAllPending() {
 	QString got, script, file;
 	QVariantMap args;
 	CHECK(m.dequeueNext(got, script, file, args) && got == queued);
-	m.markRunning(queued);
+	CHECK(m.markRunning(queued));
 	m.cancelAllPending(QString::fromLatin1("Server stopped"));
 	CHECK(has(statusOf(m, queued), "\"status\":\"cancelled\""));
 	CHECK(has(statusOf(m, running), "\"status\":\"cancelled\""));
@@ -180,7 +185,7 @@ static void testStaleThenLateCompletion() {
 	QString got, script, file;
 	QVariantMap args;
 	CHECK(m.dequeueNext(got, script, file, args));
-	m.markRunning(id);
+	CHECK(m.markRunning(id));
 	CHECK(m.failStaleRunning(-1) == 1);
 	CHECK(has(statusOf(m, id), "\"status\":\"stale\""));
 	bool wasCancelled = false;

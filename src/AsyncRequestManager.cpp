@@ -866,15 +866,21 @@ bool AsyncRequestManager::dequeueNext(QString& outId, QString& outScript,
     return true;
 }
 
-void AsyncRequestManager::markRunning(const QString& id)
+bool AsyncRequestManager::markRunning(const QString& id)
 {
     QMutexLocker locker(&m_mutex);
-    if (!m_requests.contains(id)) return;
+    if (!m_requests.contains(id)) return false;
     AsyncRequest& req = m_requests[id];
+    // A job dequeued by dequeueNext() is still QUEUED until here. A cancel that
+    // landed in between already made it CANCELLED and told the client so; it
+    // must stay cancelled and never run. Checking and transitioning under one
+    // lock acquisition is what makes that decision atomic.
+    if (req.status != REQUEST_QUEUED) return false;
     req.status    = REQUEST_RUNNING;
     req.startedAt = QDateTime::currentMSecsSinceEpoch();
     req.progress  = 0.0;
     touchLocked(req, req.startedAt);
+    return true;
 }
 
 void AsyncRequestManager::updateFrameProgress(const QString& id, int frame, int total)

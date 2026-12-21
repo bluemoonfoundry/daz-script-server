@@ -140,8 +140,11 @@ public:
     bool dequeueNext(QString& outId, QString& outScript, QString& outScriptFile,
                      QVariantMap& outArgs);
 
-    // Mark the running request as RUNNING (sets startedAt).
-    void markRunning(const QString& id);
+    // Move a dequeued request from QUEUED to RUNNING (sets startedAt), in one
+    // locked step. Returns false, changing nothing, when it is no longer QUEUED
+    // (cancelled after dequeueNext()): the caller must not execute it, and must
+    // still clearCurrent(). The cancel path has already reported it cancelled.
+    bool markRunning(const QString& id);
 
     // Frame-boundary progress for an animation render: frame N of total is
     // about to start (1-based). Sets progress to (frame-1)/total and the
