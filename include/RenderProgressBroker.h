@@ -44,8 +44,24 @@ public:
     bool watchRequest(const QString& requestId, SubscriberQueue* queue);
     void unwatchRequest(const QString& requestId, SubscriberQueue* queue);
 
+    // Main thread: mark a request as an animation render (set when it is
+    // enqueued). Animations keep their frame-boundary progress only.
+    void markAnimation(const QString& requestId);
+
     // Main thread: lifecycle notifications from processNextAsyncRequest.
     void notifyStarted(const QString& requestId);
+
+    // True (and *outId set) only while exactly one request has started and
+    // not yet ended, and that request is a single-frame render. Used to
+    // decide whether Studio's global Iray progress dialog and log can be
+    // attributed to a request. Any thread.
+    bool soleRunningSingleFrame(QString* outId) const;
+
+    // Live Iray progress: eventJson is the "progress" data payload (see
+    // IrayProgress::toEventJson). Pushed to watchers and stored as the latest
+    // progress event for late subscribers, unless the request already has a
+    // terminal event, is unknown, or the payload equals the last one pushed.
+    void notifyIrayProgress(const QString& requestId, const QString& eventJson);
 
     // Frame-boundary progress for animation renders. frame is 1-based (frame
     // N of totalFrames about to start). Sends percent = 100 * (frame-1) /
@@ -84,6 +100,8 @@ private:
         QString                 terminalEvent; // non-empty once complete/error
         QString                 lastProgressEvent; // latest frame event, for late subscribers
         int                     lastFrame;     // highest frame pushed (0 = none)
+        bool                    running = false;   // started, no terminal event yet
+        bool                    animation = false; // frame-tracked render
         QList<SubscriberQueue*> queues;
     };
     QMap<QString, RequestWatch> m_watches;

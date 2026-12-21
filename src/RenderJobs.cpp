@@ -4,6 +4,9 @@
 #include "RenderScriptBuilder.h"
 
 #include <QSet>
+#include <QtCore/qmetaobject.h>
+#include <dzelement.h>
+#include <dznumericproperty.h>
 
 using namespace RenderScriptBuilder;
 
@@ -22,6 +25,36 @@ bool DzScriptServerPane::renderCameraExists(const QString& camera)
     m_pPersistentScript->setCode(validateScript);
     ScriptRunResult valRunResult = runDazScript(m_pPersistentScript, QVariantMap(), QString());
     return !(valRunResult.success && valRunResult.result.toString() == "NOT_FOUND");
+}
+
+// The Iray settings live on a "property holder" object that the C++ SDK
+// headers do not declare (scripts reach it as getActiveRenderer()
+// .getPropertyHolder()), so it is called through the meta-object system.
+// Live probe (DS 6.26): holder class DzIrayPropertyHolder, property
+// "Rendering Converged Ratio", DzFloatProperty, range 0..1, default 0.95
+// (a fraction, so x100 gives percent).
+double DzScriptServerPane::convergenceTarget() const
+{
+    DzRenderMgr* mgr = dzApp ? dzApp->getRenderMgr() : nullptr;
+    DzRenderer* renderer = mgr ? mgr->getActiveRenderer() : nullptr;
+    if (!renderer)
+        return -1;
+    const QMetaObject* mo = renderer->metaObject();
+    const int idx = mo->indexOfMethod("getPropertyHolder()");
+    if (idx < 0)
+        return -1;
+    const QMetaMethod method = mo->method(idx);
+    void* raw = nullptr;
+    if (!method.invoke(renderer, Qt::DirectConnection,
+                       QGenericReturnArgument(method.typeName(), &raw)))
+        return -1;
+    DzElement* holder = qobject_cast<DzElement*>(static_cast<QObject*>(raw));
+    DzProperty* prop = holder ? holder->findProperty("Rendering Converged Ratio") : nullptr;
+    DzNumericProperty* num = qobject_cast<DzNumericProperty*>(prop);
+    if (!num)
+        return -1;
+    const double fraction = num->getDoubleValue();
+    return (fraction > 0.0 && fraction <= 1.0) ? fraction * 100.0 : -1;
 }
 
 // ─── Render submission ───────────────────────────────────────────────────────
@@ -499,6 +532,7 @@ HttpResult DzScriptServerPane::handleAsyncRenderAnimationEnqueue(const QByteArra
             ErrorCode::SERVER_UNAVAILABLE, JsonStd::qstrToStd(sr.error))));
 
     m_pRenderProgress->setOutputPath(sr.id, outputPath);
+    m_pRenderProgress->markAnimation(sr.id);
 
     appendLog(QString("[%1] [ANIMATION RENDER QUEUED] frames:%2-%3 output:%4 -> %5")
         .arg(QDateTime::currentDateTime().toString("HH:mm:ss"))

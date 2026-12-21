@@ -55,8 +55,47 @@ void RenderProgressBroker::unwatchRequest(const QString& requestId, SubscriberQu
     m_watches[requestId].queues.removeAll(queue);
 }
 
+void RenderProgressBroker::markAnimation(const QString& requestId)
+{
+    QMutexLocker lock(&m_mutex);
+    m_watches[requestId].animation = true;
+}
+
+bool RenderProgressBroker::soleRunningSingleFrame(QString* outId) const
+{
+    QMutexLocker lock(&m_mutex);
+    QString found;
+    for (QMap<QString, RequestWatch>::const_iterator it = m_watches.constBegin();
+         it != m_watches.constEnd(); ++it) {
+        if (!it->running) continue;
+        if (!found.isEmpty()) return false; // two or more running: no attribution
+        if (it->animation) return false;
+        found = it.key();
+    }
+    if (found.isEmpty()) return false;
+    if (outId) *outId = found;
+    return true;
+}
+
+void RenderProgressBroker::notifyIrayProgress(const QString& requestId, const QString& eventJson)
+{
+    const QString event = makeEvent("progress", eventJson);
+    QMutexLocker lock(&m_mutex);
+    if (!m_watches.contains(requestId)) return;
+    RequestWatch& w = m_watches[requestId];
+    if (!w.terminalEvent.isEmpty() || event == w.lastProgressEvent) return;
+    w.lastProgressEvent = event;
+    for (int i = 0; i < w.queues.size(); ++i)
+        w.queues[i]->push(event);
+}
+
 void RenderProgressBroker::notifyStarted(const QString& requestId)
 {
+    {
+        QMutexLocker lock(&m_mutex);
+        if (m_watches.contains(requestId))
+            m_watches[requestId].running = true;
+    }
     QString data = "{\"request_id\":\"" + jsonEscape(requestId) + "\",\"percent\":0}";
     pushEvent(requestId, makeEvent("progress", data));
 }
@@ -161,6 +200,7 @@ void RenderProgressBroker::publishTerminal(const QString& requestId, const QStri
     if (!m_watches.contains(requestId)) return;
     RequestWatch& w = m_watches[requestId];
     w.terminalEvent = sseEvent;
+    w.running = false;
     for (int i = 0; i < w.queues.size(); ++i) {
         w.queues[i]->push(sseEvent);
         w.queues[i]->close();

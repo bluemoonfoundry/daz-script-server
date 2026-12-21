@@ -29,6 +29,10 @@ set(DAZ_STUDIO_EXE_DIR "" CACHE PATH "Path to DAZ Studio executable folder (for 
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
+# Standalone std-only tests; no Daz SDK or Qt needed (see tests/cpp/CMakeLists.txt).
+enable_testing()
+add_subdirectory("tests/cpp")
+
 # ─── Platform detection ──────────────────────────────────────────────────────
 
 if(WIN32)

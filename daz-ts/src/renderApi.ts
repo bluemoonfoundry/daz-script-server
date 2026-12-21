@@ -33,6 +33,23 @@ export interface RenderBaseSpec {
   engine?: string;
 }
 
+/**
+ * Payload of a `"progress"` SSE event. The Iray fields (`phase`, `iteration`,
+ * `elapsed_s`, `converged_percent`) are optional and only present when the
+ * plugin can report them. Declared as a type alias (not an interface) so it
+ * stays assignable to `(data: Record<string, unknown>) => void` callbacks.
+ */
+export type RenderProgress = {
+  request_id: string;
+  percent: number;
+  frame?: number;
+  total_frames?: number;
+  phase?: string;
+  iteration?: number;
+  elapsed_s?: number;
+  converged_percent?: number;
+};
+
 /** Result of a single render operation. */
 export interface RenderResult {
   success: boolean;
@@ -87,16 +104,17 @@ function baseToDict(b: RenderBaseSpec): Record<string, unknown> {
  * Falls back to request-result long-polling if the SSE stream cannot be
  * established or ends without a `complete`/`error` event.
  *
- * `onProgress`, if given, is called with the raw `"progress"` event payload
- * (e.g. `{request_id, percent, frame, total_frames}` for animation renders;
- * single-shot renders only get one such event at 0% when the render starts
- * -- the DAZ SDK exposes no intra-frame percent signal).
+ * `onProgress`, if given, is called with each `"progress"` event payload.
+ * Animation renders send `{request_id, percent, frame, total_frames}`. Iray
+ * renders may also send the optional fields `phase`, `iteration`, `elapsed_s`
+ * and `converged_percent`; `percent` is then an estimate (how far Iray is
+ * towards its stopping point) and is 0 while it is not yet known.
  */
 async function waitRenderSse(
   client: DazClient,
   requestId: string,
   timeoutMs: number,
-  onProgress?: (data: Record<string, unknown>) => void,
+  onProgress?: (data: RenderProgress) => void,
 ): Promise<RenderResult> {
   const deadline = Date.now() + timeoutMs;
 
@@ -125,7 +143,7 @@ async function waitRenderSse(
           throw new RenderError((parsed.error as string) ?? "Render failed", requestId);
         }
         if (event === "progress" && onProgress !== undefined) {
-          onProgress(parsed);
+          onProgress(parsed as unknown as RenderProgress);
         }
       }
     }
@@ -197,8 +215,8 @@ export interface RenderCallOptions {
   wait?: boolean;
   /** Maximum milliseconds to wait when `wait` is `true`. Default `300000` (5 minutes). */
   timeoutMs?: number;
-  /** Optional callback invoked with each `"progress"` SSE event's raw payload while waiting. */
-  onProgress?: (data: Record<string, unknown>) => void;
+  /** Optional callback invoked with each `"progress"` SSE event's payload while waiting (see `RenderProgress`; percent is an estimate, 0 while unknown). */
+  onProgress?: (data: RenderProgress) => void;
 }
 
 /**

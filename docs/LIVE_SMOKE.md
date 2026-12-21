@@ -66,6 +66,24 @@ file.json`, `-v`.
 Exit code: `0` all checks passed or skipped, `1` at least one failure, `2`
 server unreachable.
 
+## Iray render progress (manual live check)
+
+Not part of `smoke_live.py`: it needs a render long enough to watch (a minute
+or more), so it is run by hand. Submit a single-frame Iray `/render`, then
+`curl -N` its `/render/{id}/progress`. Expect `progress` events carrying
+`phase`, `iteration`, `elapsed_s`, `converged_percent` and `percent`, with
+`percent` ending at 100 when Iray stops on its own and a normal `complete`
+after. A render started from Studio's own Render button must show no
+progress events.
+
+| Date | Studio | Result |
+|---|---|---|
+| 2026-12-20 | 4.24 | Passed. Stream read directly: fields present, `percent` 29.86 at 28.37% converged (target 95), 100.00 at 95.30%. With "Rendering Converged Ratio" set to 0.80: 100.00 at 80.98%, so the target is read live. A Studio-started render produced no request and no events. The setting was restored to 0.95. |
+| 2026-12-20 | 6.26 | Passed as seen from Glasslight: its strip showed the percent and the render ended normally. The stream itself was not captured on 6.26. The Daz log at `Studio6\log.txt` has the same `% of image converged` lines and `Convergence threshold reached.` |
+
+Not checked: a Windows profile path with non-ASCII characters (the log is
+opened with a narrow `std::ifstream`).
+
 ## Recording results per release
 
 For each release, run the matrix once per SDK build with `--record`:

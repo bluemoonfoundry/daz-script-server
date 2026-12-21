@@ -308,6 +308,11 @@ top of Phase 1's raw job-queue client methods, ported from `dazpy`'s
   `complete`/`error` event. `renderVariants()` submits every variant in one
   batch request, then awaits each in order, recording a failed variant's
   error without aborting the rest.
+  The `onProgress` callback receives each `progress` event as a
+  `RenderProgress`: `request_id` and `percent`, plus optional `phase`,
+  `iteration`, `elapsed_s` and `converged_percent` while a single-frame Iray
+  render runs (Studio 4.24 and 6.26; omitted when Daz's progress dialog or
+  log can't be read), and `frame` / `total_frames` for animations.
 
 `DazRenderSettings`'s environment-map/property methods
 (`getEnvironmentProperty`, `setEnvironmentProperty`,

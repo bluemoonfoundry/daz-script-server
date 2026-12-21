@@ -496,6 +496,7 @@ void DzScriptServerPane::teardownServer()
 	//    Not deleted yet: SSE resource-releaser lambdas hold raw pointers to them.
 	if (m_pRenderProgress)
 		m_pRenderProgress->stopAll();
+	m_irayTails.clear();
 	if (m_pEventBroker)
 		m_pEventBroker->stop();
 
@@ -1235,6 +1236,141 @@ void DzScriptServerPane::pollProgressBusy()
 	                                                    : ProgressIdle;
 	m_progressBusy.store(progress);
 	sampleModal(nowMs, progress != ProgressIdle);
+	sampleIrayProgress();
+}
+
+// ─── Live Iray render progress (main thread) ─────────────────────────────────
+//
+// Studio's Iray progress dialog and its log are global, not per request, so
+// progress is attributed to a request only while EXACTLY ONE server-submitted
+// single-frame render is running (RenderProgressBroker::soleRunningSingleFrame).
+// Animation renders keep their frame-boundary progress; renders started from
+// Studio's own UI have no request id and are unsupported: they get nothing.
+
+#ifdef Q_OS_WIN
+// QString -> std::wstring without QString::toStdWString, which the Daz Qt
+// build does not export (its wchar_t differs). On Windows wchar_t is UTF-16.
+static std::wstring wideFromQString(const QString& s)
+{
+	const ushort* u = s.utf16();
+	return std::wstring(reinterpret_cast<const wchar_t*>(u), static_cast<size_t>(s.length()));
+}
+#endif
+
+// Daz's log for the Studio this plugin was built for. SDK 4 plugins load only
+// into Studio 4 (Studio4\log.txt) and SDK 6 plugins only into Studio 6
+// (Studio6\log.txt), so the compile-time SDK major picks the folder without
+// hard-coding a runtime version. Empty (no log fields) if APPDATA is unset or
+// the file does not exist.
+QString DzScriptServerPane::irayLogPath() const
+{
+#if DAZ_SDK_MAJOR_VERSION >= 6
+	const char* studioDir = "Studio6";
+#else
+	const char* studioDir = "Studio4";
+#endif
+#if defined(Q_OS_WIN) && QT_VERSION < QT_VERSION_CHECK(5, 10, 0)
+	// Qt 4/early Qt 5 (SDK 4) has no qEnvironmentVariable; read the wide
+	// environment so a non-ASCII profile name survives (MSVC-only _wgetenv).
+	const wchar_t* wide = _wgetenv(L"APPDATA");
+	const QString appData = wide ? QString::fromUtf16(reinterpret_cast<const ushort*>(wide)) : QString();
+#elif QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
+	const QString appData = qEnvironmentVariable("APPDATA");
+#else
+	const QString appData = QString::fromLocal8Bit(qgetenv("APPDATA").constData());
+#endif
+	if (appData.isEmpty()) return QString();
+	const QString path = QDir::fromNativeSeparators(appData)
+		+ "/DAZ 3D/" + studioDir + "/log.txt";
+	return QFileInfo(path).isFile() ? path : QString();
+}
+
+void DzScriptServerPane::beginIrayProgress(const QString& requestId)
+{
+	try {
+		m_irayTails.erase(requestId);
+		const QString path = irayLogPath();
+		if (!path.isEmpty())
+#ifdef Q_OS_WIN
+			m_irayTails[requestId] = std::make_shared<IrayProgress::LogTail>(
+				wideFromQString(path));
+#else
+			m_irayTails[requestId] = std::make_shared<IrayProgress::LogTail>(
+				std::string(path.toUtf8().constData()));
+#endif
+		m_irayTargetFor.clear();
+		m_irayTarget = -1;
+		m_lastIraySampleMs = 0;
+	} catch (...) {
+	}
+}
+
+void DzScriptServerPane::endIrayProgress(const QString& requestId)
+{
+	m_irayTails.erase(requestId);
+	if (m_irayTargetFor == requestId) m_irayTargetFor.clear();
+}
+
+static std::string widgetText(QWidget* dialog, const char* name)
+{
+	QWidget* w = dialog->findChild<QWidget*>(QString::fromLatin1(name));
+	if (!w) return std::string();
+	const QByteArray utf8 = w->property("text").toString().toUtf8();
+	return std::string(utf8.constData(), static_cast<size_t>(utf8.size()));
+}
+
+// Never throws or blocks; any failure just skips this tick.
+void DzScriptServerPane::sampleIrayProgress()
+{
+	try {
+		if (!m_pRenderProgress) return;
+		const long long nowMs = steadyNowMs();
+		if (m_lastIraySampleMs != 0 && nowMs - m_lastIraySampleMs < 1000) return;
+
+		QString id;
+		if (!m_pRenderProgress->soleRunningSingleFrame(&id)) return;
+		if (id != m_sCurrentRenderId) return; // the request actually on the main thread
+		m_lastIraySampleMs = nowMs; // bounds both the widget scan and log read to 1/s
+		std::map<QString, std::shared_ptr<IrayProgress::LogTail> >::iterator tailIt = m_irayTails.find(id);
+
+		// Find the visible Iray progress dialog; keep no widget pointers.
+		IrayProgress::Reading r;
+		bool found = false;
+		const QList<QWidget*> tops = QApplication::topLevelWidgets();
+		for (int i = 0; i < tops.size() && !found; ++i) {
+			QWidget* w = tops[i];
+			if (!w || !w->isVisible()) continue;
+			const QMetaObject* mo = w->metaObject();
+			if (!mo || !mo->className() || !QByteArray(mo->className()).contains("ProgressDlg")) continue;
+			const std::string label = widgetText(w, "ProgressLbl_1");
+			const std::string elapsed = widgetText(w, "ProgressElapsedLbl");
+			if (label.empty() && elapsed.empty()) continue; // another "Progress" dialog
+			int iteration = -1;
+			if (!IrayProgress::parseLabel(label, r.phase, iteration)) continue;
+			r.iteration = iteration;
+			r.elapsedS = IrayProgress::parseElapsedSeconds(elapsed);
+			found = true;
+		}
+		if (!found) return;
+
+		if (tailIt != m_irayTails.end()) {
+			r.convergedPercent = tailIt->second->latestConverged();
+			if (r.convergedPercent >= 0) {
+				if (m_irayTargetFor != id) {
+					m_irayTargetFor = id;
+					m_irayTarget = convergenceTarget();
+					if (m_irayTarget < 0)
+						appendLog(QString("[RENDER] %1: Iray convergence target unreadable; "
+						                  "progress percent stays 0 (converged_percent still reported)").arg(id));
+				}
+				// -1 when the target is unreadable: toEventJson then leaves percent at 0.
+				r.percent = IrayProgress::percentOf(r.convergedPercent, m_irayTarget);
+			}
+		}
+		const std::string json = IrayProgress::toEventJson(std::string(id.toUtf8().constData()), r);
+		m_pRenderProgress->notifyIrayProgress(id, QString::fromUtf8(json.c_str()));
+	} catch (...) {
+	}
 }
 
 // Auto-dismiss by rule (dhu.2). Called on the main thread when sampleModal()

@@ -2,6 +2,7 @@
 render stream, the async client and the scene-event watcher (W30)."""
 
 import asyncio
+import json
 import os
 import sys
 import unittest
@@ -58,6 +59,20 @@ class TestIterSseEvents(unittest.TestCase):
     def test_async_matches_sync(self):
         lines = ["event: progress", 'data: {"p": 1}', "", ": ka", "", "data: bad",
                  "", "event: complete", 'data: {"done": true}']
+        self.assertEqual(_acollect(lines), list(iter_sse_events(lines)))
+
+    def test_render_progress_extra_fields_pass_through(self):
+        # Live Iray progress (GET /render/{id}/progress) adds phase,
+        # iteration, elapsed_s and converged_percent to the plain
+        # request_id/percent event; the parser must keep every field and
+        # tolerate events that lack them.
+        start = {"request_id": "r", "percent": 0}
+        live = {"request_id": "r", "percent": 41.2, "phase": "Iteration",
+                "iteration": 110, "elapsed_s": 84, "converged_percent": 39.14}
+        lines = ["event: progress", "data: " + json.dumps(start), "",
+                 "event: progress", "data: " + json.dumps(live), ""]
+        self.assertEqual(list(iter_sse_events(lines)),
+                         [("progress", start), ("progress", live)])
         self.assertEqual(_acollect(lines), list(iter_sse_events(lines)))
 
 

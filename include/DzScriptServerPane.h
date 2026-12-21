@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <map>
 #include <atomic>
 #include <functional>
 #include <string>
@@ -55,6 +56,7 @@
 #include "ServerConfig.h"
 #include "SceneEventBroker.h"
 #include "RenderProgressBroker.h"
+#include "IrayProgress.h"
 #include "ArtifactThumbnail.h"
 
 #include "HttpResult.h"
@@ -223,6 +225,10 @@ public:
 	std::string getHealthJson() const;
 	std::string getMetricsJson() const;
 
+	// Iray "Rendering Converged Ratio" as a percent (Daz default 95), or -1 if
+	// it cannot be read. MAIN THREAD ONLY (touches the render manager).
+	double      convergenceTarget() const;
+
 	// Main-thread busy state — called from HTTP threads (lock-free atomic read via SceneEventBroker)
 	bool        isMainThreadBusy() const;
 	// Modal dialog state — sampled on the main thread by pollProgressBusy();
@@ -341,6 +347,15 @@ private:
 	DzScript* ensurePersistentScript();
 	void      endProgressOfCancelledRender(const QString& requestId);
 
+	// Live Iray progress (main thread only). beginIrayProgress() opens the
+	// request's log tail when its render starts; endIrayProgress() drops it on
+	// every terminal path. sampleIrayProgress() is called by pollProgressBusy()
+	// and publishes at most one reading per second.
+	QString   irayLogPath() const;
+	void      beginIrayProgress(const QString& requestId);
+	void      endIrayProgress(const QString& requestId);
+	void      sampleIrayProgress();
+
 	// One script run on the persistent DzScript with print() output captured
 	// (yau7.5.1). Loads scriptFile when set, else runs scriptText. MAIN THREAD.
 	struct CapturedScriptRun {
@@ -394,6 +409,12 @@ private:
 	// buildAnimationRenderScript's per-frame loop) and forward them to
 	// m_pRenderProgress/m_pAsyncMgr as progress updates.
 	QString     m_sCurrentRenderId;
+
+	// Live Iray progress state (main thread only).
+	std::map<QString, std::shared_ptr<IrayProgress::LogTail> > m_irayTails;
+	QString     m_irayTargetFor;     // request the cached target belongs to
+	double      m_irayTarget = -1;      // convergence target percent, -1 unreadable
+	long long   m_lastIraySampleMs = 0;
 
 	// Persistent DzScript instance, reused (via clear()) across every script
 	// execution instead of constructing/destroying one per request. All
