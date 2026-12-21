@@ -12,8 +12,10 @@ import {
   DazBusyError,
   DazError,
   DazTimeoutError,
+  ModalBlockedError,
   ScriptRuntimeError,
   ScriptSyntaxError,
+  ServerResponseError,
   StudioBusyError,
 } from "./exceptions.js";
 import { buildOperationsScript } from "./batch.js";
@@ -104,6 +106,9 @@ async function raiseForError(resp: Response): Promise<Record<string, unknown> | 
   }
   if (errorCode === "CONCURRENT_LIMIT_EXCEEDED") {
     throw new ConcurrencyLimitError(errorMsg, errorMsg, retryAfter);
+  }
+  if (errorCode === "MODAL_BLOCKED") {
+    throw new ModalBlockedError(errorMsg, data.modal, typeof data.detail === "string" ? data.detail : "");
   }
   return data;
 }
@@ -268,8 +273,60 @@ export interface RetryOptions {
   maxWait?: number;
 }
 
+/**
+ * Request identity for job submission routes (`executeAsyncSubmit`,
+ * `executeFileAsyncSubmit`, `renderSubmit`, `renderBatchSubmit`,
+ * `renderAnimationSubmit`).
+ */
+export interface JobIdentityOptions {
+  /**
+   * Sent as `Idempotency-Key`. Resubmitting the same route and body with the
+   * same key returns the original `request_id` instead of queueing a second
+   * job, until the server drops the record (`limits.idempotency_ttl_seconds`,
+   * or a restart: a changed `server_instance_id`). Reusing a key with a
+   * different body is refused with `IDEMPOTENCY_KEY_REUSED` (422); a retry
+   * while the first is still being accepted gets `IDEMPOTENCY_KEY_IN_FLIGHT`
+   * (409, retryable). Both surface as {@link ServerResponseError}.
+   */
+  idempotencyKey?: string;
+  /** Sent as `X-Correlation-Id`; echoed in the response and stored on the job. */
+  correlationId?: string;
+}
+
+/** Modal dialog snapshot from `GET /dialog` (`{ active: false }` when none is open). */
+export interface DialogState {
+  active: boolean;
+  class_name?: string;
+  title?: string;
+  message?: string;
+  buttons?: string[];
+  duration_ms?: number;
+  [key: string]: unknown;
+}
+
+/** Response of `POST /dialog/respond`. */
+export interface DialogRespondResult {
+  success: boolean;
+  clicked: string;
+  title?: string;
+  class_name?: string;
+  /** False when the click opened a nested dialog (answer it with another call). */
+  click_returned?: boolean;
+  /** Modal state right after the click, or `null` if the server couldn't confirm it in 10 s. */
+  modal?: DialogState | null;
+  [key: string]: unknown;
+}
+
+/** Build the optional identity headers; blank values are omitted. */
+function jobHeaders(opts: JobIdentityOptions): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+  if (opts.correlationId) headers["X-Correlation-Id"] = opts.correlationId;
+  return headers;
+}
+
 /** Options accepted by {@link DazClient.renderSubmit}. */
-export interface RenderSubmitOptions extends RetryOptions {
+export interface RenderSubmitOptions extends RetryOptions, JobIdentityOptions {
   figure?: string;
   morphs?: Record<string, number>;
   figures?: Array<{ name: string | null; morphs?: Record<string, number> }>;
@@ -478,12 +535,17 @@ export class DazClient {
     }
   }
 
-  private post(pathname: string, payload: unknown, timeoutMs?: number): Promise<Response> {
+  private post(
+    pathname: string,
+    payload: unknown,
+    timeoutMs?: number,
+    extraHeaders: Record<string, string> = {},
+  ): Promise<Response> {
     return this.fetchWithTimeout(
       `${this.baseUrl}${pathname}`,
       {
         method: "POST",
-        headers: { ...this.headers, "Content-Type": "application/json" },
+        headers: { ...this.headers, ...extraHeaders, "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       },
       { timeoutMs },
@@ -582,7 +644,7 @@ export class DazClient {
    * @returns The server-assigned `requestId`. Use it with {@link getRequestStatus}
    * or {@link getRequestResult} to poll for the outcome.
    */
-  async executeAsyncSubmit(script: string, args?: unknown, opts: RetryOptions = {}): Promise<string> {
+  async executeAsyncSubmit(script: string, args?: unknown, opts: RetryOptions & JobIdentityOptions = {}): Promise<string> {
     const { retryOnBusy = false, maxWait = 30.0 } = opts;
     const payload: Record<string, unknown> = { script };
     if (args !== undefined) {
@@ -590,8 +652,8 @@ export class DazClient {
     }
     return this.withBusyRetry(
       async () => {
-        const resp = await this.post("/execute/async", payload);
-        const data = (await raiseForError(resp)) ?? ((await resp.json()) as Record<string, unknown>);
+        const resp = await this.post("/execute/async", payload, undefined, jobHeaders(opts));
+        const data = await this.errorJson<Record<string, unknown>>(resp);
         return (data.request_id as string) ?? "";
       },
       retryOnBusy,
@@ -605,7 +667,7 @@ export class DazClient {
    * The file is loaded by DAZ Studio when the queued job starts, preserving
    * its filename for `getScriptFileName()` and relative `include()` calls.
    */
-  async executeFileAsyncSubmit(scriptFile: string, args?: unknown, opts: RetryOptions = {}): Promise<string> {
+  async executeFileAsyncSubmit(scriptFile: string, args?: unknown, opts: RetryOptions & JobIdentityOptions = {}): Promise<string> {
     const { retryOnBusy = false, maxWait = 30.0 } = opts;
     const payload: Record<string, unknown> = { scriptFile };
     if (args !== undefined) {
@@ -613,8 +675,8 @@ export class DazClient {
     }
     return this.withBusyRetry(
       async () => {
-        const resp = await this.post("/execute/async", payload);
-        const data = (await raiseForError(resp)) ?? ((await resp.json()) as Record<string, unknown>);
+        const resp = await this.post("/execute/async", payload, undefined, jobHeaders(opts));
+        const data = await this.errorJson<Record<string, unknown>>(resp);
         return (data.request_id as string) ?? "";
       },
       retryOnBusy,
@@ -632,10 +694,11 @@ export class DazClient {
   async executeBatchAsync(
     operations: Array<{ bodyLines: string[]; resultExpression: string }>,
     args?: unknown,
+    opts: RetryOptions & JobIdentityOptions = {},
   ): Promise<string> {
     const pairs: Array<[string[], string]> = operations.map((op) => [op.bodyLines, op.resultExpression]);
     const script = buildOperationsScript(pairs);
-    return this.executeAsyncSubmit(script, args);
+    return this.executeAsyncSubmit(script, args, opts);
   }
 
   /**
@@ -750,8 +813,8 @@ export class DazClient {
 
     return this.withBusyRetry(
       async () => {
-        const resp = await this.post("/render", payload);
-        return (await raiseForError(resp)) ?? ((await resp.json()) as Record<string, unknown>);
+        const resp = await this.post("/render", payload, undefined, jobHeaders(opts));
+        return this.errorJson<Record<string, unknown>>(resp);
       },
       retryOnBusy,
       maxWait,
@@ -762,7 +825,7 @@ export class DazClient {
   async renderBatchSubmit(
     variants: Array<Record<string, unknown>>,
     base?: Record<string, unknown>,
-    opts: RetryOptions = {},
+    opts: RetryOptions & JobIdentityOptions = {},
   ): Promise<Record<string, unknown>> {
     const { retryOnBusy = false, maxWait = 30.0 } = opts;
     const payload: Record<string, unknown> = { variants };
@@ -770,8 +833,8 @@ export class DazClient {
 
     return this.withBusyRetry(
       async () => {
-        const resp = await this.post("/render/batch", payload);
-        return (await raiseForError(resp)) ?? ((await resp.json()) as Record<string, unknown>);
+        const resp = await this.post("/render/batch", payload, undefined, jobHeaders(opts));
+        return this.errorJson<Record<string, unknown>>(resp);
       },
       retryOnBusy,
       maxWait,
@@ -783,7 +846,7 @@ export class DazClient {
     outputPath: string,
     startFrame: number,
     endFrame: number,
-    opts: RetryOptions & { framePadding?: number; width?: number; height?: number; camera?: string; engine?: string } = {},
+    opts: RetryOptions & JobIdentityOptions & { framePadding?: number; width?: number; height?: number; camera?: string; engine?: string } = {},
   ): Promise<Record<string, unknown>> {
     const { framePadding = 4, width, height, camera, engine, retryOnBusy = false, maxWait = 30.0 } = opts;
     const payload: Record<string, unknown> = {
@@ -801,12 +864,162 @@ export class DazClient {
 
     return this.withBusyRetry(
       async () => {
-        const resp = await this.post("/render/animation", payload);
-        return (await raiseForError(resp)) ?? ((await resp.json()) as Record<string, unknown>);
+        const resp = await this.post("/render/animation", payload, undefined, jobHeaders(opts));
+        return this.errorJson<Record<string, unknown>>(resp);
       },
       retryOnBusy,
       maxWait,
     );
+  }
+
+  // ── Script registry ─────────────────────────────────────────────────────
+
+  /** Registered script names are 1-64 chars of letters, digits, `-` and `_`; reject others before they reach a URL. */
+  private static scriptName(name: string): string {
+    if (typeof name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+      throw new TypeError("script name must be 1-64 letters, digits, hyphens or underscores");
+    }
+    return name;
+  }
+
+  /** Register or replace a named script (`POST /scripts/register`). Session-only: lost on a server restart. */
+  async registerScript(name: string, script: string, description = ""): Promise<Record<string, unknown>> {
+    DazClient.scriptName(name);
+    return this.errorJson<Record<string, unknown>>(await this.post("/scripts/register", { name, description, script }));
+  }
+
+  /** The registered scripts (`GET /scripts`): `name`, `registered_at` and, if given, `description`. */
+  async listScripts(): Promise<Array<Record<string, unknown>>> {
+    const data = await this.errorJson<Record<string, unknown>>(await this.get("/scripts"));
+    return (data.scripts as Array<Record<string, unknown>>) ?? [];
+  }
+
+  /**
+   * Remove a registered script (`DELETE /scripts/{id}`).
+   *
+   * @returns `true` if removed; `false` when no script has that name and `missingOk` is set.
+   * @throws ServerResponseError `SCRIPT_NOT_FOUND` (404) when unknown and `missingOk` is not set.
+   */
+  async deleteScript(name: string, opts: { missingOk?: boolean } = {}): Promise<boolean> {
+    DazClient.scriptName(name);
+    const resp = await this.fetchWithTimeout(`${this.baseUrl}/scripts/${name}`, { method: "DELETE", headers: this.headers });
+    if (resp.status === 404 && opts.missingOk) return false;
+    if (resp.status >= 400) await this.errorJson<Record<string, unknown>>(resp);
+    return true;
+  }
+
+  /**
+   * Execute a registered script synchronously (`POST /scripts/{id}/execute`).
+   *
+   * @throws ServerResponseError `SCRIPT_NOT_FOUND` (404) for an unknown name.
+   */
+  async executeRegistered(name: string, args?: unknown, opts: RetryOptions = {}): Promise<ExecutionResult> {
+    DazClient.scriptName(name);
+    const { retryOnBusy = false, maxWait = 30.0 } = opts;
+    const payload: Record<string, unknown> = {};
+    if (args !== undefined) payload.args = args;
+    return this.withBusyRetry(
+      async () => {
+        const resp = await this.post(`/scripts/${name}/execute`, payload);
+        if (resp.status >= 400) await this.errorJson<Record<string, unknown>>(resp);
+        return mapResponse(resp);
+      },
+      retryOnBusy,
+      maxWait,
+    );
+  }
+
+  /** Submit a registered script for async execution (`POST /scripts/{id}/async`) and return its `request_id`. */
+  async executeRegisteredAsyncSubmit(
+    name: string,
+    args?: unknown,
+    opts: RetryOptions & JobIdentityOptions = {},
+  ): Promise<string> {
+    DazClient.scriptName(name);
+    const { retryOnBusy = false, maxWait = 30.0 } = opts;
+    const payload: Record<string, unknown> = {};
+    if (args !== undefined) payload.args = args;
+    return this.withBusyRetry(
+      async () => {
+        const resp = await this.post(`/scripts/${name}/async`, payload, undefined, jobHeaders(opts));
+        const data = await this.errorJson<Record<string, unknown>>(resp);
+        return (data.request_id as string) ?? "";
+      },
+      retryOnBusy,
+      maxWait,
+    );
+  }
+
+  // ── Modal dialogs ───────────────────────────────────────────────────────
+
+  /** Parse a JSON body, throwing {@link ServerResponseError} for a 4xx/5xx `ErrorResponse` that `raiseForError` handed back. */
+  private async errorJson<T>(resp: Response): Promise<T> {
+    const data = await raiseForError(resp);
+    if (data !== undefined) {
+      throw new ServerResponseError(
+        (data.error as string) ?? `HTTP ${resp.status}`,
+        resp.status,
+        (data.error_code as string) ?? "",
+        data.detail === undefined || data.detail === null ? "" : typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail),
+        data.retryable === true,
+      );
+    }
+    return (await resp.json()) as T;
+  }
+
+  /** The modal dialog Studio is blocked on (`GET /dialog`), or `{ active: false }`. Answers while Studio is blocked. */
+  async dialog(): Promise<DialogState> {
+    return this.errorJson<DialogState>(await this.get("/dialog"));
+  }
+
+  /**
+   * Click `button` on the blocking modal dialog (`POST /dialog/respond`).
+   *
+   * `button` must equal one of the dialog's `buttons` labels. Pass `title` to
+   * click only if the open dialog still has that title, so a stale or retried
+   * call can't answer a different prompt. Not safe to retry blindly.
+   *
+   * @throws ServerResponseError HTTP 409 `NO_MODAL_DIALOG`, `DIALOG_CHANGED` or `DIALOG_BUTTON_UNAVAILABLE`.
+   */
+  async respondToDialog(button: string, opts: { title?: string } = {}): Promise<DialogRespondResult> {
+    if (typeof button !== "string" || !button.trim()) {
+      throw new TypeError("button must be a non-empty label from the dialog's buttons");
+    }
+    const payload: Record<string, unknown> = { button };
+    if (opts.title !== undefined) payload.title = opts.title;
+    return this.errorJson<DialogRespondResult>(await this.post("/dialog/respond", payload));
+  }
+
+  /** Dialog auto-dismiss rules, switch state and recent auto-clicks (`GET /dialog/rules`). */
+  async dialogRules(): Promise<Record<string, unknown>> {
+    return this.errorJson<Record<string, unknown>>(await this.get("/dialog/rules"));
+  }
+
+  /**
+   * Save "when a dialog titled `title` opens, click `button`" (`POST /dialog/rules`).
+   * Rules only fire while a person has enabled auto-dismiss in the pane.
+   *
+   * @throws ServerResponseError HTTP 409 `DIALOG_RULE_PROTECTED` or `DIALOG_RULE_LIMIT`.
+   */
+  async addDialogRule(title: string, button: string): Promise<Record<string, unknown>> {
+    for (const [name, value] of [["title", title], ["button", button]] as const) {
+      if (typeof value !== "string" || !value.trim()) {
+        throw new TypeError(`${name} must be a non-empty string (copy it from dialog())`);
+      }
+    }
+    return this.errorJson<Record<string, unknown>>(
+      await this.post("/dialog/rules", { title: title.trim(), button: button.trim() }),
+    );
+  }
+
+  /** Remove the rule for `title` (`DELETE /dialog/rules`). `removed` is false when none matched. */
+  async removeDialogRule(title: string): Promise<Record<string, unknown>> {
+    if (typeof title !== "string" || !title.trim()) {
+      throw new TypeError("title must be a non-empty string");
+    }
+    const url = `${this.baseUrl}/dialog/rules?title=${encodeURIComponent(title.trim())}`;
+    const resp = await this.fetchWithTimeout(url, { method: "DELETE", headers: this.headers });
+    return this.errorJson<Record<string, unknown>>(resp);
   }
 
   /** Cancel a queued or running render job. */

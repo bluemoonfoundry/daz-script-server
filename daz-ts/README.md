@@ -11,6 +11,25 @@ capture/restore and domain helpers, shots and the shot library, and
 multi-figure interaction posing with IK. The phase sections below describe
 each layer.
 
+## Server API support
+
+Both SDKs call every one of the server's documented operations (CI's
+`openapi-parity` job reports it: `python scripts/check_openapi_parity.py
+--sdk-report -`). Calls whose path a helper builds are declared with a
+`sdk-route: METHOD /path` comment so they count.
+
+| Area | daz-ts | Notes |
+|---|---|---|
+| Sync / async execute, status, result, cancel | yes | `idempotencyKey` / `correlationId` on async submits |
+| Render submit / batch / animation, progress SSE | yes | same identity options |
+| Registered scripts (`registerScript`, `listScripts`, `deleteScript`, `executeRegistered`, `executeRegisteredAsyncSubmit`) | yes | session-only registry; names 1-64 of `A-Za-z0-9_-`, checked client-side |
+| Modal dialogs (`dialog`, `respondToDialog`, rules) | yes | 423 raises `ModalBlockedError`; 409s raise `ServerResponseError` |
+| Artifacts, capabilities, scene events, geometry frames | yes | |
+
+`executeRegistered` is not retry-safe (it reruns the script); use
+`executeRegisteredAsyncSubmit` with an `idempotencyKey` when a retry may
+happen. `respondToDialog` is not retry-safe either: pass `title`.
+
 ## Install
 
 ```bash
