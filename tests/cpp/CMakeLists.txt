@@ -14,6 +14,13 @@ add_executable(IrayProgressTests
 target_include_directories(IrayProgressTests PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../include)
 add_test(NAME IrayProgressTests COMMAND IrayProgressTests)
 
+# Lifetime gate that keeps the pane alive for every HTTP worker (qp71). Std only.
+find_package(Threads REQUIRED)
+add_executable(ServerRunStateTests test_server_run_state.cpp)
+target_include_directories(ServerRunStateTests PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../include)
+target_link_libraries(ServerRunStateTests PRIVATE Threads::Threads)
+add_test(NAME ServerRunStateTests COMMAND ServerRunStateTests)
+
 # Behavior tests for the async job lifecycle. They compile the real
 # AsyncRequestManager, which needs Qt Core (not the Daz SDK). Skipped when no Qt6
 # is installed, so the std-only target above still configures anywhere; CI sets

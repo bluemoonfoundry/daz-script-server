@@ -220,23 +220,30 @@ DzScriptServerPane::~DzScriptServerPane()
 {
 	if (QCoreApplication::instance())
 		QCoreApplication::instance()->setProperty("DzScriptServerPane", QVariant());
+	// Close first so a worker that has not reached the pane yet never will,
+	// and so long polls end even if the server was not running.
+	if (m_run)
+		m_run->close();
 	stopServer();
 	// A join timeout leaves the listener draining. Give it one more bounded
-	// wait: handlers still hold this pane and its services.
-	if (m_pServerThread) {
+	// wait, delivering events so workers blocked on the main thread can finish.
+	if (m_pServerThread || (m_run && !m_run->isIdle())) {
 		QElapsedTimer timer;
 		timer.start();
-		while (!m_pServerThread->isFinished()
+		while ((m_pServerThread && !m_pServerThread->isFinished()
+		        || (m_run && !m_run->isIdle()))
 		       && timer.elapsed() < ServerConfig::SERVER_THREAD_STOP_TIMEOUT_MS)
 			QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
-		if (m_pServerThread->isFinished())
+		if (m_pServerThread && m_pServerThread->isFinished())
 			releaseDrainedServer();
 	}
 	saveSettings();
-	if (m_pServerThread) {
-		// Still draining: a worker may yet call into the async manager, so leak
-		// it (and the server state) rather than free memory a thread is using.
-		// The process is on its way out; this is the safe side of the trade.
+	if (m_pServerThread || (m_run && !m_run->isIdle())) {
+		// Last resort: a worker is stuck past the bounded wait and may yet call
+		// into the async manager or this pane, so leak the async manager (and
+		// the server state) rather than free memory a thread is using. Normal
+		// stop, restart and disposal never reach this: the run is closed, long
+		// polls end, and the wait above sees the run go idle.
 		m_pAsyncMgr = nullptr;
 	} else {
 		// Not a QObject child: delete it ourselves, after stopServer() has
@@ -294,8 +301,13 @@ void DzScriptServerPane::startServer()
 {
 	// m_pServerThread is non-null while teardownServer() is joining it (it
 	// pumps events, so a queued start could otherwise run mid-teardown).
-	if (m_bRunning || m_pServerThread)
+	if (m_bRunning)
 		return;
+	if (m_pServerThread) {
+		appendLog("[WARN] The previous server is still draining; Start is refused until it "
+		          "logs 'finished draining'.");
+		return;
+	}
 
 	// ── Fail-fast: verify critical startup requirements ──────────────────────
 	//
@@ -449,6 +461,7 @@ void DzScriptServerPane::startServer()
 		return 0;
 	});
 
+	m_run = std::make_shared<ServerRunState>();
 	setupRoutes();
 
 	m_hostUtf8 = m_sHost.toUtf8();
@@ -509,6 +522,11 @@ void DzScriptServerPane::startServer()
 
 void DzScriptServerPane::teardownServer()
 {
+	// 0. Close the run: new requests get 503 and long polls / main-thread waits
+	//    end at their next check instead of holding the join below.
+	if (m_run)
+		m_run->close();
+
 	// 1. Stop the event and progress brokers: unblocks all SSE pop() calls so
 	//    content-provider callbacks drain quickly before the server is torn down.
 	//    Not deleted yet: SSE resource-releaser lambdas hold raw pointers to them.

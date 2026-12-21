@@ -32,8 +32,17 @@ HttpContext toContext(const httplib::Request& req)
 	ctx.remoteAddr = req.remote_addr.empty() ? "unknown" : req.remote_addr;
 	if (req.matches.size() > 1)
 		ctx.urlMatch = req.matches[1].str();
-	if (req.is_connection_closed)
+	// A long poll or main-thread wait also ends when its server run is stopping,
+	// so a stop or pane disposal does not sit out the full wait (qp71).
+	ServerRunState* run = ServerRunState::current();
+	if (run) {
+		const std::function<bool()> clientClosed = req.is_connection_closed;
+		ctx.isClientGone = [run, clientClosed]() {
+			return run->stopping() || (clientClosed && clientClosed());
+		};
+	} else if (req.is_connection_closed) {
 		ctx.isClientGone = req.is_connection_closed;
+	}
 	ctx.headers["x-api-token"]  = req.get_header_value("X-API-Token");
 	ctx.headers["authorization"] = req.get_header_value("Authorization");
 	ctx.headers["idempotency-key"]  = req.get_header_value("Idempotency-Key");

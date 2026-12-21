@@ -116,6 +116,7 @@ void DzScriptServerPane::applyPluginRoutes()
 	// This avoids the data race that would occur if we called m_pServer->Get/Post
 	// from registerPluginRoute() while the listen thread is dispatching requests.
 
+	const std::shared_ptr<ServerRunState> run = m_run;
 	auto makeHandler = [this](const QString& method) {
 		return [this, method](const httplib::Request& req, httplib::Response& res) {
 			const QString qpath = QString::fromStdString(req.path);
@@ -176,9 +177,9 @@ void DzScriptServerPane::applyPluginRoutes()
 
 	// The catch-alls must be registered AFTER all specific routes so httplib
 	// matches specific paths first (httplib tries handlers in registration order).
-	m_pServer->Get   ("/(.*)", makeHandler("GET"));
-	m_pServer->Post  ("/(.*)", makeHandler("POST"));
-	m_pServer->Put   ("/(.*)", makeHandler("PUT"));
-	m_pServer->Delete("/(.*)", makeHandler("DELETE"));
-	m_pServer->Patch ("/(.*)", makeHandler("PATCH"));
+	m_pServer->Get   ("/(.*)", guardServerRun(run, makeHandler("GET")));
+	m_pServer->Post  ("/(.*)", guardServerRun(run, makeHandler("POST")));
+	m_pServer->Put   ("/(.*)", guardServerRun(run, makeHandler("PUT")));
+	m_pServer->Delete("/(.*)", guardServerRun(run, makeHandler("DELETE")));
+	m_pServer->Patch ("/(.*)", guardServerRun(run, makeHandler("PATCH")));
 }

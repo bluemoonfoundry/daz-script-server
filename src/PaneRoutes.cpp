@@ -69,91 +69,95 @@ void DzScriptServerPane::setupRoutes()
 	m_pDialogRuleRemoveHandler.reset(new DialogRuleWriteHandler(this, m_nQueueTimeoutSec, true));
 	m_pGeometryFramesHandler.reset(new GeometryFramesHandler(this));
 
+	// Every handler goes through guardServerRun(): it holds this run open while
+	// the handler (or its SSE stream) can reach the pane.
+	const std::shared_ptr<ServerRunState> run = m_run;
+
 	// ── Routes ───────────────────────────────────────────────────────────────
 
-	m_pServer->Get("/status", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/status", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		m_pStatusHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Get("/health", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/health", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		m_pHealthHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Get("/metrics", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/metrics", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		m_pMetricsHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Get("/capabilities", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/capabilities", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pReadChain->run(ctx)) m_pCapabilitiesHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Post("/execute", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/execute", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		runSyncJobRoute(req, res, m_pExecuteHandler.get());
-	});
+	}));
 
-	m_pServer->Post("/scripts/register", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/scripts/register", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pRegisterHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Get("/scripts", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/scripts", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pReadChain->run(ctx)) m_pScriptListHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Delete("/scripts/([^/]+)", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Delete("/scripts/([^/]+)", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pScriptDeleteHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Post("/scripts/([^/]+)/execute", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/scripts/([^/]+)/execute", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		runSyncJobRoute(req, res, m_pScriptExecHandler.get());
-	});
+	}));
 
 	// ── Async endpoints ──────────────────────────────────────────────────────
 
-	m_pServer->Post("/execute/async", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/execute/async", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		runJobRoute(req, res, m_pAsyncExecHandler.get(), true);
-	});
+	}));
 
-	m_pServer->Post("/scripts/([^/]+)/async", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/scripts/([^/]+)/async", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		runJobRoute(req, res, m_pAsyncScriptHandler.get(), true);
-	});
+	}));
 
-	m_pServer->Get("/requests/([^/]+)/status", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/requests/([^/]+)/status", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pReadChain->run(ctx)) m_pAsyncStatusHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Get("/requests/([^/]+)/result", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/requests/([^/]+)/result", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pReadChain->run(ctx)) m_pAsyncResultHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Delete("/requests/([^/]+)", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Delete("/requests/([^/]+)", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pAsyncCancelHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Get("/requests", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/requests", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pReadChain->run(ctx)) m_pAsyncListHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
 	// GET /artifacts/:job_id and GET /artifacts/:job_id/:artifact_id
 	//
@@ -163,92 +167,92 @@ void DzScriptServerPane::setupRoutes()
 	// path is inside the allowed artifact folders (ArtifactRoots); see
 	// ArtifactRoutes. ?thumbnail=<px> goes to
 	// serveArtifactThumbnail(), which decodes on the main thread.
-	m_pServer->Get("/artifacts/([^/]+)", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/artifacts/([^/]+)", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (!m_pReadChain->run(ctx)) { applyContext(ctx, res); return; }
 		ArtifactRoutes::list(*m_pAsyncMgr, m_artifactRoots, m_thumbnailExtensions, req, res);
-	});
+	}));
 
-	m_pServer->Get("/artifacts/([^/]+)/([^/]+)", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/artifacts/([^/]+)/([^/]+)", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (!m_pReadChain->run(ctx)) { applyContext(ctx, res); return; }
 		if (req.has_param("thumbnail"))
 			serveArtifactThumbnail(req, res);
 		else
 			ArtifactRoutes::serve(*m_pAsyncMgr, m_artifactRoots, req, res);
-	});
+	}));
 
 	// ── Render endpoints ──────────────────────────────────────────────────────
 
-	m_pServer->Post("/render", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/render", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		runJobRoute(req, res, m_pRenderHandler.get(), true);
-	});
+	}));
 
-	m_pServer->Post("/render/batch", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/render/batch", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		runJobRoute(req, res, m_pRenderBatchHandler.get(), true);
-	});
+	}));
 
-	m_pServer->Post("/render/animation", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/render/animation", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		runJobRoute(req, res, m_pRenderAnimationHandler.get(), true);
-	});
+	}));
 
-	m_pServer->Post("/render/([^/]+)/cancel", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/render/([^/]+)/cancel", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pRenderCancelHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
 	// ── Scene I/O endpoints ───────────────────────────────────────────────────
 
-	m_pServer->Post("/scene/save-copy", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/scene/save-copy", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pSaveCopyHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
 	// ── Modal dialog recovery ─────────────────────────────────────────────────
 	//
 	// GET /dialog reads the modal snapshot; POST /dialog/respond clicks one of
 	// its buttons. Neither is refused with 423 MODAL_BLOCKED.
 
-	m_pServer->Get("/dialog", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/dialog", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pReadChain->run(ctx)) m_pDialogHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Post("/dialog/respond", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/dialog/respond", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pDialogRespondHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
 	// Auto-dismiss rules (dhu.2). No route writes the auto-dismiss switch:
 	// only the pane checkbox does.
-	m_pServer->Get("/dialog/rules", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/dialog/rules", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pReadChain->run(ctx)) m_pDialogRulesHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Post("/dialog/rules", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/dialog/rules", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pDialogRuleAddHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
-	m_pServer->Delete("/dialog/rules", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Delete("/dialog/rules", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pDialogRuleRemoveHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
 	// Fork: deformed figure vertices for a frame list as binary (GeometryExport.h)
-	m_pServer->Post("/geometry/frames", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Post("/geometry/frames", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		auto ctx = toContext(req);
 		if (m_pWriteChain->run(ctx)) m_pGeometryFramesHandler->handle(ctx);
 		applyContext(ctx, res);
-	});
+	}));
 
 	// ── Scene event stream (SSE) ──────────────────────────────────────────────
 	//
@@ -262,7 +266,7 @@ void DzScriptServerPane::setupRoutes()
 	// Each event frame:   data: {"type":"...","ts":<ms>,"data":{...}}\n\n
 	// Keepalive frame:    :keepalive\n\n
 
-	m_pServer->Get("/scene/events", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/scene/events", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		// Auth check — run the chain synchronously before entering streaming mode.
 		// We cannot call applyContext() here (it would finalize the response body),
 		// so on failure we set status/content directly.
@@ -284,6 +288,9 @@ void DzScriptServerPane::setupRoutes()
 		res.set_header("Connection",    "keep-alive");
 		res.set_header("X-Accel-Buffering", "no"); // disable nginx proxy buffering
 
+		// Keeps the run open until the stream closes: the releaser below uses the
+		// pane and both brokers.
+		const ServerRunState::Token runToken = ServerRunState::currentToken();
 		SubscriberQueue* queue = new SubscriberQueue(filterMask);
 		m_pEventBroker->registerSubscriber(queue);
 		QMetaObject::invokeMethod(this, "updateEventClientsLabel", Qt::QueuedConnection);
@@ -293,7 +300,7 @@ void DzScriptServerPane::setupRoutes()
 		// The pop timeout is SSE_KEEPALIVE_INTERVAL_MS, so each idle iteration
 		// writes a keepalive (see ServerConfig for the write-timeout bound).
 		res.set_chunked_content_provider("text/event-stream",
-			[queue](size_t /*offset*/, httplib::DataSink& sink) -> bool {
+			[queue, runToken](size_t /*offset*/, httplib::DataSink& sink) -> bool {
 				QString event = queue->pop(ServerConfig::SSE_KEEPALIVE_INTERVAL_MS);
 
 				if (event.isEmpty()) {
@@ -308,7 +315,7 @@ void DzScriptServerPane::setupRoutes()
 				QByteArray payload = ("data: " + event + "\n\n").toUtf8();
 				return sink.write(payload.constData(), static_cast<size_t>(payload.size()));
 			},
-			[this, queue](bool /*success*/) {
+			[this, queue, runToken](bool /*success*/) {
 				// Resource releaser — called exactly once when the stream closes.
 				// stopServer() guarantees the broker outlives all releasers by
 				// deleting it only after m_pServerThread->wait() returns (which
@@ -318,7 +325,7 @@ void DzScriptServerPane::setupRoutes()
 				QMetaObject::invokeMethod(this, "updateEventClientsLabel", Qt::QueuedConnection);
 			}
 		);
-	});
+	}));
 
 	// GET /render/:id/progress
 	//
@@ -327,7 +334,7 @@ void DzScriptServerPane::setupRoutes()
 	// DAZ SDK exposes no per-frame progress signal, so no intermediate percent
 	// updates are possible. Clients connecting after completion receive the
 	// stored terminal event immediately.
-	m_pServer->Get("/render/([^/]+)/progress", [this](const httplib::Request& req, httplib::Response& res) {
+	m_pServer->Get("/render/([^/]+)/progress", guardServerRun(run, [this](const httplib::Request& req, httplib::Response& res) {
 		{
 			auto ctx = toContext(req);
 			if (!m_pReadChain->run(ctx)) {
@@ -350,6 +357,7 @@ void DzScriptServerPane::setupRoutes()
 			return;
 		}
 
+		const ServerRunState::Token runToken = ServerRunState::currentToken();
 		SubscriberQueue* queue = new SubscriberQueue();
 		if (!m_pRenderProgress->watchRequest(requestId, queue)) {
 			delete queue;
@@ -378,7 +386,7 @@ void DzScriptServerPane::setupRoutes()
 #endif
 		std::shared_ptr<int> idleMs = std::make_shared<int>(0);
 		res.set_chunked_content_provider("text/event-stream",
-			[queue, broker, asyncMgr, requestId, popMs, pollFrames, idleMs](
+			[queue, broker, asyncMgr, requestId, popMs, pollFrames, idleMs, runToken](
 				size_t, httplib::DataSink& sink) -> bool {
 				if (pollFrames && !queue->isClosed()) {
 					int frame = 0, total = 0;
@@ -409,13 +417,13 @@ void DzScriptServerPane::setupRoutes()
 				QByteArray payload = event.toUtf8();
 				return sink.write(payload.constData(), payload.size());
 			},
-			[this, broker, requestId, queue](bool) {
+			[this, broker, requestId, queue, runToken](bool) {
 				broker->unwatchRequest(requestId, queue);
 				delete queue;
 				QMetaObject::invokeMethod(this, "updateEventClientsLabel", Qt::QueuedConnection);
 			}
 		);
-	});
+	}));
 
 	applyPluginRoutes();
 }

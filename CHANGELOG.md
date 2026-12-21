@@ -36,6 +36,17 @@ All notable changes to DazScript Server are documented here.
   `RenderProgress` type for these fields; dazpy passes unknown fields through
   as a dict.
 
+### Fixed
+
+- **HTTP workers can no longer reach a freed pane (qp71).** Each Start creates a
+  `ServerRunState`; every route handler (including companion-plugin routes and
+  SSE streams) holds it open while it can touch the pane. Stop and pane
+  disposal close it, so new requests get 503 and long polls (`?wait=true`) and
+  main-thread waits end at their next check instead of holding the stop join.
+  The destructor waits for the run to go idle before freeing anything; leaking
+  the async manager is now only the last resort for a stuck worker. Start while
+  the previous listener drains is refused with a log line.
+
 ## [2.20.0] - 2026-12-05
 
 Plugin, dazpy and daz-ts release: plugin and dazpy 2.20.0, daz-ts 0.4.1. The

@@ -28,6 +28,7 @@
 #include "RequestValidator.h"
 #include "common_version.h"
 #include "GeometryExport.h"
+#include "ServerRunState.h"
 
 #include <QtCore/quuid.h>
 #include <dzapp.h>
@@ -135,6 +136,26 @@ ScriptRunResult runDazScript(DzScript* script, const QVariantMap& argsMap,
 // httplib request -> HttpContext, and HttpContext -> httplib response
 // (HttpJobRoute.cpp).
 HttpContext toContext(const httplib::Request& req);
+
+// Wraps a route handler so it runs only while its server run is open: it takes
+// a ServerRunState token for the whole call (and for any SSE stream it starts,
+// via ServerRunState::currentToken()), or answers 503 once the run is closed.
+// Every handler that captures the pane must be registered through this, so the
+// pane is never freed under a running worker (daz-script-server-qp71).
+inline httplib::Server::Handler guardServerRun(const std::shared_ptr<ServerRunState>& run,
+                                               httplib::Server::Handler handler)
+{
+	return [run, handler](const httplib::Request& req, httplib::Response& res) {
+		ServerRunState::Token token = run->enter();
+		if (!token) {
+			res.set_header("Retry-After", ServerConfig::RETRY_AFTER_BUSY_SEC);
+			respondError(res, ErrorCode::STUDIO_BUSY, "the server is stopping");
+			return;
+		}
+		ServerRunState::Scope scope(run.get(), token);
+		handler(req, res);
+	};
+}
 void        applyContext(const HttpContext& ctx, httplib::Response& res);
 
 // {"request_id","status":"queued","submitted_at"} for job submissions

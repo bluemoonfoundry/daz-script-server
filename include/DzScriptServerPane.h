@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 #include <dzpane.h>
+#include "ServerRunState.h"
 #include <QtCore/qpair.h>
 #include <QtCore/qthread.h>
 #include <QtCore/qstringlist.h>
@@ -391,6 +392,10 @@ private:
 	// Server state
 	httplib::Server* m_pServer;
 	ServerListenThread* m_pServerThread;   // defined in DzScriptServerPane.cpp (keeps httplib out)
+	// One per Start. Every route handler holds it open while it can reach this
+	// pane; close() on stop/disposal ends long polls and refuses new work, and
+	// the pane is only freed once it is idle (daz-script-server-qp71).
+	std::shared_ptr<ServerRunState> m_run;
 	int              m_nPort;
 	QString          m_sHost;
 	QByteArray       m_hostUtf8;
