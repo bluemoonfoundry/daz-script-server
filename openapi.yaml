@@ -1552,10 +1552,14 @@ components:
             override is per render: the render type, active renderer and viewport
             camera are restored afterwards, also when the job fails.
             `viewport` is a ScreenShot render of the OpenGL view and is reported
-            as `viewport_gl`. It may not match what the viewport shows: with the
-            NVIDIA Iray draw style active it was observed to return a flat grey,
-            untextured image. Use a textured draw style (e.g. Texture Shaded) in
-            the viewport, or `iray`, when colour matters.
+            as `viewport_gl`. The NVIDIA Iray draw style does not draw textures
+            into that path (flat grey picture), so when the active viewport is in
+            the Iray draw style the render temporarily uses a textured style
+            (Texture Shaded) and switches back afterwards, also when the job
+            fails. The job result's `engine.viewport_draw_style` reports
+            `previous`, `used` and `switched`. Other draw styles are used as
+            they are. Studio may report `STUDIO_BUSY` for a moment after the
+            switch back while the Iray viewport restarts.
         iray_samples:
           type: integer
           minimum: 0
@@ -1623,10 +1627,14 @@ components:
             override is per render: the render type, active renderer and viewport
             camera are restored afterwards, also when the job fails.
             `viewport` is a ScreenShot render of the OpenGL view and is reported
-            as `viewport_gl`. It may not match what the viewport shows: with the
-            NVIDIA Iray draw style active it was observed to return a flat grey,
-            untextured image. Use a textured draw style (e.g. Texture Shaded) in
-            the viewport, or `iray`, when colour matters.
+            as `viewport_gl`. The NVIDIA Iray draw style does not draw textures
+            into that path (flat grey picture), so when the active viewport is in
+            the Iray draw style the render temporarily uses a textured style
+            (Texture Shaded) and switches back afterwards, also when the job
+            fails. The job result's `engine.viewport_draw_style` reports
+            `previous`, `used` and `switched`. Other draw styles are used as
+            they are. Studio may report `STUDIO_BUSY` for a moment after the
+            switch back while the Iray viewport restarts.
 
     SaveCopyRequest:
       type: object

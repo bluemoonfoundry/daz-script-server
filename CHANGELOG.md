@@ -38,11 +38,13 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
-- **`engine: viewport` picture limitation documented (v3a0).** The render type,
-  active renderer and viewport camera are already restored after an engine or
-  camera override. The `engine` field in `openapi.yaml` now notes that a
-  viewport render can come back grey and untextured under the Iray draw
-  style (observed live; cause not confirmed).
+- **`engine: viewport` no longer returns a grey picture under the Iray draw
+  style (v3a0).** The NVIDIA Iray draw style draws no textures into a
+  ScreenShot render. The render now switches the viewport to Texture Shaded
+  for the job and back afterwards (also on failure); the job result's
+  `engine.viewport_draw_style` reports `previous`, `used` and `switched`.
+  The render type, active renderer and viewport camera were already restored
+  after engine/camera overrides. Verified live on DS4 4.24.
 
 - **HTTP workers can no longer reach a freed pane (qp71).** Each Start creates a
   `ServerRunState`; every route handler (including companion-plugin routes and

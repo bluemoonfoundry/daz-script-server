@@ -26,6 +26,15 @@ class RenderStateRestoreTests(unittest.TestCase):
     def test_restore_runs_before_frame_reset_in_finally(self):
         self.assertIn('_restoreLocalDims();\\n"\n        "    _restoreRenderState();', SRC)
 
+    def test_viewport_engine_uses_textured_style_and_restores_it(self):
+        # bd v3a0: the Iray draw style makes a ScreenShot render grey; both
+        # builders switch to a textured style and put the original back.
+        self.assertEqual(SRC.count("_vpStyle = _useTexturedViewportStyle();"), 2)
+        self.assertEqual(SRC.count("viewport_draw_style: _vpStyle"), 2)
+        head = SRC.split("renderStateGuardEndJs =")[0]
+        for needle in ("getDrawStyle()", "getUserDrawStyle(_rs.styleIdx)", "DzIrayDrawStyle", "useTextures === true"):
+            self.assertIn(needle, head)
+
 
 if __name__ == "__main__":
     unittest.main()
