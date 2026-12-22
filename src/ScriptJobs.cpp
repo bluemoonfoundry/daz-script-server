@@ -531,7 +531,10 @@ void DzScriptServerPane::processNextAsyncRequest()
 // Fired by m_pCleanupTimer every 5 minutes on the main thread.
 void DzScriptServerPane::cleanupExpiredRequests()
 {
-	int removed = m_pAsyncMgr->cleanupExpired();
+	QStringList expiredIds;
+	int removed = m_pAsyncMgr->cleanupExpired(ServerConfig::ASYNC_RESULT_TTL_SEC * 1000LL, &expiredIds);
+	if (m_pRenderProgress && !expiredIds.isEmpty())
+		m_pRenderProgress->forget(expiredIds);
 	if (removed > 0) {
 		appendLog(QString("[INFO] Async cleanup: removed %1 expired request(s)").arg(removed));
 	}

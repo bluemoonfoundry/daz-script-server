@@ -2,11 +2,11 @@
 #include <QtCore/qmap.h>
 #include <QtCore/qmutex.h>
 #include <QtCore/qlist.h>
+#include <QtCore/qset.h>
 #include <QtCore/qstring.h>
 #include <QtCore/qstringlist.h>
 
-// Full definition needed for QList<SubscriberQueue*> member
-#include "SceneEventBroker.h"
+class SubscriberQueue; // full definition only needed in RenderProgressBroker.cpp
 #include "ErrorResponse.h"
 
 // Per-render SSE progress broker.
@@ -83,6 +83,15 @@ public:
     void notifyFailed(const QString& requestId, ErrorCode code, const QString& error,
                       int durationMs, qint64 queueWaitMs = -1);
 
+    // Main thread: release the watches of expired jobs (called with the ids
+    // AsyncRequestManager::cleanupExpired() removed). Terminal replay therefore
+    // lasts exactly as long as the job record. Open queues are closed.
+    // Returns the number of watches released.
+    int forget(const QStringList& requestIds);
+
+    // Number of retained watches (tests/diagnostics).
+    int watchCount() const;
+
     // Close all queues on server stop so SSE handler threads can exit.
     void stopAll();
 
@@ -105,5 +114,8 @@ private:
         QList<SubscriberQueue*> queues;
     };
     QMap<QString, RequestWatch> m_watches;
+    // Ids that started and have no terminal event; keeps the main-thread
+    // sampler (soleRunningSingleFrame) off the historical watches.
+    QSet<QString>               m_running;
     mutable QMutex              m_mutex;
 };
