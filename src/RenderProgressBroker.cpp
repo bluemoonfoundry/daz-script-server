@@ -1,4 +1,5 @@
 #include "RenderProgressBroker.h"
+#include "SceneEventBroker.h"
 #include "JsonStd.h"
 #include "ErrorResponse.h"
 
@@ -64,14 +65,10 @@ void RenderProgressBroker::markAnimation(const QString& requestId)
 bool RenderProgressBroker::soleRunningSingleFrame(QString* outId) const
 {
     QMutexLocker lock(&m_mutex);
-    QString found;
-    for (QMap<QString, RequestWatch>::const_iterator it = m_watches.constBegin();
-         it != m_watches.constEnd(); ++it) {
-        if (!it->running) continue;
-        if (!found.isEmpty()) return false; // two or more running: no attribution
-        if (it->animation) return false;
-        found = it.key();
-    }
+    if (m_running.size() != 1) return false;
+    const QString found = *m_running.constBegin();
+    const QMap<QString, RequestWatch>::const_iterator it = m_watches.constFind(found);
+    if (it == m_watches.constEnd() || it->animation) return false;
     if (found.isEmpty()) return false;
     if (outId) *outId = found;
     return true;
@@ -93,8 +90,10 @@ void RenderProgressBroker::notifyStarted(const QString& requestId)
 {
     {
         QMutexLocker lock(&m_mutex);
-        if (m_watches.contains(requestId))
+        if (m_watches.contains(requestId)) {
             m_watches[requestId].running = true;
+            m_running.insert(requestId);
+        }
     }
     QString data = "{\"request_id\":\"" + jsonEscape(requestId) + "\",\"percent\":0}";
     pushEvent(requestId, makeEvent("progress", data));
@@ -169,6 +168,28 @@ void RenderProgressBroker::notifyFailed(const QString& requestId, ErrorCode code
     publishTerminal(requestId, event);
 }
 
+int RenderProgressBroker::forget(const QStringList& requestIds)
+{
+    QMutexLocker lock(&m_mutex);
+    int released = 0;
+    for (int i = 0; i < requestIds.size(); ++i) {
+        QMap<QString, RequestWatch>::iterator it = m_watches.find(requestIds[i]);
+        if (it == m_watches.end()) continue;
+        for (int q = 0; q < it->queues.size(); ++q)
+            it->queues[q]->close();
+        m_running.remove(requestIds[i]);
+        m_watches.erase(it);
+        ++released;
+    }
+    return released;
+}
+
+int RenderProgressBroker::watchCount() const
+{
+    QMutexLocker lock(&m_mutex);
+    return m_watches.size();
+}
+
 void RenderProgressBroker::stopAll()
 {
     QMutexLocker lock(&m_mutex);
@@ -201,6 +222,7 @@ void RenderProgressBroker::publishTerminal(const QString& requestId, const QStri
     RequestWatch& w = m_watches[requestId];
     w.terminalEvent = sseEvent;
     w.running = false;
+    m_running.remove(requestId);
     for (int i = 0; i < w.queues.size(); ++i) {
         w.queues[i]->push(sseEvent);
         w.queues[i]->close();

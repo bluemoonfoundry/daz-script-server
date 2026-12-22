@@ -38,6 +38,17 @@ if(Qt6_FOUND)
 	target_compile_definitions(AsyncLifecycleTests PRIVATE DAZ_SDK_MAJOR_VERSION=6)
 	target_link_libraries(AsyncLifecycleTests PRIVATE Qt6::Core)
 	add_test(NAME AsyncLifecycleTests COMMAND AsyncLifecycleTests)
+
+	# eix6: broker retention. SceneEventBroker.h is stubbed (no Daz SDK).
+	add_executable(RenderProgressTests
+		test_render_progress.cpp
+		${CMAKE_CURRENT_LIST_DIR}/../../src/RenderProgressBroker.cpp
+		${CMAKE_CURRENT_LIST_DIR}/../../src/ErrorResponse.cpp)
+	target_include_directories(RenderProgressTests PRIVATE
+		${CMAKE_CURRENT_LIST_DIR}/stubs ${CMAKE_CURRENT_LIST_DIR}/../../include)
+	target_compile_definitions(RenderProgressTests PRIVATE DAZ_SDK_MAJOR_VERSION=6)
+	target_link_libraries(RenderProgressTests PRIVATE Qt6::Core)
+	add_test(NAME RenderProgressTests COMMAND RenderProgressTests)
 elseif(DAZ_REQUIRE_QT_TESTS)
 	message(FATAL_ERROR "Qt6 Core not found; required for AsyncLifecycleTests")
 else()

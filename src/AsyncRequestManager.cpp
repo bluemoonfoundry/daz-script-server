@@ -1047,7 +1047,7 @@ bool AsyncRequestManager::isCancelRequested(const QString& id) const
     return m_requests.value(id).cancelRequested != 0;
 }
 
-int AsyncRequestManager::cleanupExpired(qint64 ttlMs)
+int AsyncRequestManager::cleanupExpired(qint64 ttlMs, QStringList* removedIds)
 {
     qint64 now = QDateTime::currentMSecsSinceEpoch();
 
@@ -1070,6 +1070,7 @@ int AsyncRequestManager::cleanupExpired(qint64 ttlMs)
             m_requests.remove(expired);
         }
     }
+    if (removedIds) *removedIds = toRemove;
     return toRemove.size();
 }
 

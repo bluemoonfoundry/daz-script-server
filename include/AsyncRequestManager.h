@@ -187,7 +187,10 @@ public:
 
     // Remove completed/failed/cancelled entries older than ttlMs.
     // Called from cleanup timer on the main thread. Returns count removed.
-    int cleanupExpired(qint64 ttlMs = ServerConfig::ASYNC_RESULT_TTL_SEC * 1000LL);
+    // removedIds (optional) receives the expired request ids so dependent
+    // per-job state (render progress watches) can be released with them.
+    int cleanupExpired(qint64 ttlMs = ServerConfig::ASYNC_RESULT_TTL_SEC * 1000LL,
+                       QStringList* removedIds = nullptr);
 
     // Mark any request stuck in RUNNING/CANCEL_REQUESTED for longer than
     // staleMs as STALE. Covers the case where the underlying DazScript call
