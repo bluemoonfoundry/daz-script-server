@@ -49,5 +49,19 @@ class RenderStateRestoreTests(unittest.TestCase):
             self.assertLess(sn, ov)
 
 
+    def test_output_destination_is_snapshotted_and_restored(self):
+        # bd u3me: renderImgFilename / renderImgToId overrides must be undone.
+        head = SRC.split("renderStateGuardEndJs =")[0]
+        self.assertIn("imgFile: opts.renderImgFilename, imgToId: opts.renderImgToId", head)
+        self.assertIn("opts.renderImgFilename = _rs.imgFile;", head)
+        self.assertIn("opts.renderImgToId = _rs.imgToId;", head)
+        # every override sits after the snapshot, else it would be captured
+        snaps = [m.start() for m in re.finditer(r"script \+= renderStateSnapshotJs;", SRC)]
+        ovs = [m.start() for m in re.finditer(r'"\s+opts\.renderImgToId = 2;', SRC)]
+        self.assertEqual(len(ovs), 2)
+        for sn, ov in zip(snaps, ovs):
+            self.assertLess(sn, ov)
+        self.assertLess(snaps[0], SRC.index("opts.renderImgFilename = outputPath;"))
+
 if __name__ == "__main__":
     unittest.main()

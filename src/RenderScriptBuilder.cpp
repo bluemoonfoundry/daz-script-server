@@ -123,7 +123,8 @@ static const char* canvasOutputsJs =
 // changed (cameraName / engineName), so it is safe in every finally/catch.
 static const char* renderStateSnapshotJs =
     "  var _rs = {type: Number(opts.renderType), renderer: renderMgr.getActiveRenderer(), cam: null,\n"
-    "    size: {w: Number(opts.imageSize.width), h: Number(opts.imageSize.height)}};\n"
+    "    size: {w: Number(opts.imageSize.width), h: Number(opts.imageSize.height)},\n"
+    "    imgFile: opts.renderImgFilename, imgToId: opts.renderImgToId};\n"
     "  try {\n"
     "    var _rsVp = MainWindow.getViewportMgr().getActiveViewport();\n"
     "    _rs.cam = _rsVp ? _rsVp.get3DViewport().getCamera() : null;\n"
@@ -155,6 +156,11 @@ static const char* renderStateSnapshotJs =
     "    return res;\n"
     "  }\n"
     "  function _restoreRenderState() {\n"
+    "    try {\n"
+    "      opts.renderImgFilename = _rs.imgFile;\n"
+    "      opts.renderImgToId = _rs.imgToId;\n"
+    "      opts.applyChanges();\n"
+    "    } catch (_e) {}\n"
     "    if (width > 0) {\n"
     "      try {\n"
     "        opts.imageSize = new QSize(_rs.size.w, _rs.size.h);\n"
@@ -331,15 +337,16 @@ QString buildRenderScript(
     //     the Iray renderer's property holder ("Max Samples").
     script +=
         "  var renderMgr = App.getRenderMgr();\n"
-        "  var opts = renderMgr.getRenderOptions();\n"
-        "  opts.renderImgFilename = outputPath;\n"
-        "  opts.renderImgToId = 2;\n";  // DirectToFile
+        "  var opts = renderMgr.getRenderOptions();\n";
 
     // QSize constructor confirmed in DAZ DazScript: new QSize(w, h)
     // Qt.size() is NOT available — Qt global is undefined in this engine.
     // The override goes after the snapshot so it is inside the guarded region
     // and _restoreRenderState() puts the original size back (bd jez7).
     script += renderStateSnapshotJs;
+    script +=
+        "  opts.renderImgFilename = outputPath;\n"
+        "  opts.renderImgToId = 2;\n";  // DirectToFile (restored with the snapshot, bd u3me)
     script +=
         "  if (width > 0) opts.imageSize = new QSize(width, height);\n";
     script +=
@@ -546,9 +553,9 @@ QString buildAnimationRenderScript(
     // ── Configure render options (shared across all frames) ───────────────
     script +=
         "  var renderMgr = App.getRenderMgr();\n"
-        "  var opts = renderMgr.getRenderOptions();\n"
-        "  opts.renderImgToId = 2;\n";  // DirectToFile
+        "  var opts = renderMgr.getRenderOptions();\n";
     script += renderStateSnapshotJs;
+    script += "  opts.renderImgToId = 2;\n";  // DirectToFile (restored with the snapshot, bd u3me)
     script +=
         "  if (width > 0) opts.imageSize = new QSize(width, height);\n";
     script +=
