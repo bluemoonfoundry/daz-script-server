@@ -10,12 +10,14 @@ the helpers below so the two cannot drift apart.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import time
 import urllib.parse
+import uuid
 from typing import Any, Protocol
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 
 from .exceptions import (
     AuthenticationError,
@@ -372,14 +374,49 @@ def _artifact_targets(listing: dict, dest_dir: str | os.PathLike[str]) -> list[t
     return targets
 
 
+@contextlib.contextmanager
+def _staged_file(dest: str | os.PathLike[str]) -> Iterator[Any]:
+    """Open a staging file beside *dest* for writing and publish it on success.
+
+    The body is written to ``<dest>.<token>.part`` in the same directory (so
+    the final rename stays on one filesystem) and moved over *dest* with
+    ``os.replace`` only when the ``with`` block completes. An exception, a
+    dropped connection or ``KeyboardInterrupt`` removes the staging file and
+    leaves any existing *dest* untouched.
+    """
+    path = os.fspath(dest)
+    staging = f"{path}.{uuid.uuid4().hex[:8]}.part"
+    try:
+        with open(staging, "wb") as f:
+            yield f
+        os.replace(staging, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(staging)
+        raise
+
+
+def _check_complete(written: int, headers: Mapping[str, str]) -> None:
+    """Raise ``DazError`` when a body that declared its ``Content-Length`` came
+    up short. Skipped for encoded bodies, whose wire length differs from the
+    decoded byte count."""
+    if headers.get("Content-Encoding", "identity").lower() != "identity":
+        return
+    try:
+        expected = int(headers.get("Content-Length", ""))
+    except (TypeError, ValueError):
+        return
+    if written != expected:
+        raise DazError(f"incomplete download: got {written} of {expected} bytes")
+
+
 def _bytes_or_file(content: bytes, dest: str | os.PathLike[str] | None) -> bytes | str:
     """Return *content*, or write it to *dest* and return that path."""
     if dest is None:
         return content
-    path = os.fspath(dest)
-    with open(path, "wb") as f:
+    with _staged_file(dest) as f:
         f.write(content)
-    return path
+    return os.fspath(dest)
 
 
 def _events_params(categories: list[str] | None) -> dict | None:

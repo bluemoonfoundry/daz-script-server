@@ -31,6 +31,8 @@ from ._client_base import (  # noqa: F401
     _authentication_error,
     _batch_script,
     _bytes_or_file,
+    _check_complete,
+    _staged_file,
     _cancel_route,
     _dialog_respond_payload,
     _dialog_rule_path,
@@ -646,10 +648,13 @@ class DazClient(_BaseClient):
             if dest is None:
                 return resp.content
             path = os.fspath(dest)
-            with open(path, "wb") as f:
+            written = 0
+            with _staged_file(path) as f:
                 for chunk in resp.iter_content(chunk_size=chunk_size):
                     if chunk:
                         f.write(chunk)
+                        written += len(chunk)
+                _check_complete(written, resp.headers)
             return path
         finally:
             resp.close()

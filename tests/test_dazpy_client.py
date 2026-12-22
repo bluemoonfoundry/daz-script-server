@@ -181,6 +181,77 @@ class TestDazClientArtifacts(unittest.TestCase):
             with open(dest, "rb") as f:
                 self.assertEqual(f.read(), b"PNGDATA")
 
+    def _interrupted(self, client, resp):
+        def chunks(chunk_size=1):
+            yield b"PAR"
+            raise ConnectionError("link dropped")
+        resp.iter_content.side_effect = chunks
+
+    def test_interrupted_download_keeps_existing_file_and_cleans_up(self):
+        import tempfile
+        client, resp = self._client(content=b"NEWDATA")
+        self._interrupted(client, resp)
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "out.png")
+            with open(dest, "wb") as f:
+                f.write(b"COMPLETE-OLD")
+            with self.assertRaises(ConnectionError):
+                client.download_artifact("rnd-1", "0", dest)
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"COMPLETE-OLD")
+            self.assertEqual(os.listdir(tmp), ["out.png"])
+            resp.close.assert_called_once()
+
+    def test_interrupted_download_leaves_no_file_when_none_existed(self):
+        import tempfile
+        client, resp = self._client(content=b"NEWDATA")
+        self._interrupted(client, resp)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ConnectionError):
+                client.download_artifact("rnd-1", "0", os.path.join(tmp, "out.png"))
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_short_body_against_content_length_is_not_published(self):
+        import tempfile
+        client, resp = self._client(content=b"PNGDATA")
+        resp.headers = {"Content-Length": "100"}
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "out.png")
+            with open(dest, "wb") as f:
+                f.write(b"COMPLETE-OLD")
+            with self.assertRaises(exceptions.DazError):
+                client.download_artifact("rnd-1", "0", dest)
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"COMPLETE-OLD")
+            self.assertEqual(os.listdir(tmp), ["out.png"])
+
+    def test_download_replaces_existing_destination_on_success(self):
+        import tempfile
+        client, _ = self._client(content=b"PNGDATA")
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "out.png")
+            with open(dest, "wb") as f:
+                f.write(b"OLD")
+            client.download_artifact("rnd-1", "0", dest)
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"PNGDATA")
+            self.assertEqual(os.listdir(tmp), ["out.png"])
+
+    def test_http_error_does_not_touch_existing_destination(self):
+        import tempfile
+        client, _ = self._client(status_code=410, json_data={
+            "success": False, "error_code": "ARTIFACT_UNAVAILABLE", "error": "gone",
+            "retryable": False})
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "out.png")
+            with open(dest, "wb") as f:
+                f.write(b"COMPLETE-OLD")
+            with self.assertRaises(exceptions.ServerResponseError):
+                client.download_artifact("rnd-1", "0", dest)
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), b"COMPLETE-OLD")
+            self.assertEqual(os.listdir(tmp), ["out.png"])
+
     def test_undeclared_artifact_raises_typed_error(self):
         client, resp = self._client(status_code=404, json_data={
             "success": False, "error_code": "ARTIFACT_NOT_FOUND",

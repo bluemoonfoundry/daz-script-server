@@ -649,6 +649,63 @@ class TestAsyncDazClientArtifacts:
 
     @pytest.mark.asyncio
     @respx.mock
+    async def test_interrupted_download_keeps_existing_file_and_cleans_up(self, tmp_path):
+        async def broken():
+            yield b"PAR"
+            raise httpx.ReadError("link dropped")
+
+        respx.get("http://127.0.0.1:18811/artifacts/rnd-1/0").mock(
+            return_value=httpx.Response(200, content=broken()))
+        dest = tmp_path / "out.png"
+        dest.write_bytes(b"COMPLETE-OLD")
+        async with AsyncDazClient() as client:
+            with pytest.raises(exceptions.DazError):
+                await client.download_artifact("rnd-1", "0", dest)
+        assert dest.read_bytes() == b"COMPLETE-OLD"
+        assert [p.name for p in tmp_path.iterdir()] == ["out.png"]
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_interrupted_download_leaves_no_file_when_none_existed(self, tmp_path):
+        async def broken():
+            yield b"PAR"
+            raise httpx.ReadError("link dropped")
+
+        respx.get("http://127.0.0.1:18811/artifacts/rnd-1/0").mock(
+            return_value=httpx.Response(200, content=broken()))
+        async with AsyncDazClient() as client:
+            with pytest.raises(exceptions.DazError):
+                await client.download_artifact("rnd-1", "0", tmp_path / "out.png")
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_short_body_against_content_length_is_not_published(self, tmp_path):
+        respx.get("http://127.0.0.1:18811/artifacts/rnd-1/0").mock(
+            return_value=httpx.Response(200, content=b"PNGDATA",
+                                        headers={"Content-Length": "100"}))
+        dest = tmp_path / "out.png"
+        dest.write_bytes(b"COMPLETE-OLD")
+        async with AsyncDazClient() as client:
+            with pytest.raises(exceptions.DazError):
+                await client.download_artifact("rnd-1", "0", dest)
+        assert dest.read_bytes() == b"COMPLETE-OLD"
+        assert [p.name for p in tmp_path.iterdir()] == ["out.png"]
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_download_replaces_existing_destination_on_success(self, tmp_path):
+        respx.get("http://127.0.0.1:18811/artifacts/rnd-1/0").mock(
+            return_value=httpx.Response(200, content=b"PNGDATA"))
+        dest = tmp_path / "out.png"
+        dest.write_bytes(b"OLD")
+        async with AsyncDazClient() as client:
+            await client.download_artifact("rnd-1", "0", dest)
+        assert dest.read_bytes() == b"PNGDATA"
+        assert [p.name for p in tmp_path.iterdir()] == ["out.png"]
+
+    @pytest.mark.asyncio
+    @respx.mock
     async def test_thumbnail(self, tmp_path):
         route = respx.get("http://127.0.0.1:18811/artifacts/rnd-1/0").mock(
             return_value=httpx.Response(200, content=b"\x89PNG",

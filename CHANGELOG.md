@@ -38,6 +38,13 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- **dazpy and daz-ts artifact downloads no longer clobber the destination on a
+  failed transfer (xqy4).** `download_artifact` / `downloadArtifact` (sync and
+  async) stream into a `<dest>.<token>.part` file beside the destination and
+  rename it into place only after the body is complete, so an interrupted
+  re-download keeps the previous file and leaves no partial or staging file
+  behind. A body shorter than its `Content-Length` is rejected instead of
+  published. `get_artifact_thumbnail(dest=...)` publishes the same way.
 - **A `width`/`height` render override no longer leaks (jez7).** `POST /render`
   and `/render/animation` restore `DzRenderOptions.imageSize` after the job,
   also when it fails. Verified live on DS4 (viewport and Iray).

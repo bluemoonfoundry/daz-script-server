@@ -34,6 +34,8 @@ from ._client_base import (
     _artifact_targets,
     _batch_script,
     _bytes_or_file,
+    _check_complete,
+    _staged_file,
     _cancel_route,
     _dialog_respond_payload,
     _dialog_rule_path,
@@ -377,9 +379,12 @@ class AsyncDazClient(_BaseClient):
                 if dest is None:
                     return await resp.aread()
                 path = os.fspath(dest)
-                with open(path, "wb") as f:
+                written = 0
+                with _staged_file(path) as f:
                     async for chunk in resp.aiter_bytes(chunk_size):
                         f.write(chunk)
+                        written += len(chunk)
+                    _check_complete(written, resp.headers)
                 return path
         except self._TRANSPORT_ERRORS as e:
             raise self._transport_error(e, timeout) from e

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1245,13 +1246,32 @@ export class DazClient {
     if (dest === undefined) {
       return Buffer.from(await resp.arrayBuffer());
     }
-    if (!resp.body) {
-      await fs.promises.writeFile(dest, Buffer.alloc(0));
-    } else {
-      // fetch's DOM ReadableStream type and node:stream/web's are the same
-      // object at runtime but distinct in the type libs.
-      const body = resp.body as unknown as NodeWebReadableStream;
-      await pipeline(Readable.fromWeb(body), fs.createWriteStream(dest));
+    // Stage beside the destination and rename on success, so an interrupted
+    // transfer never replaces a complete existing file with a partial one.
+    const staging = `${dest}.${randomUUID().slice(0, 8)}.part`;
+    try {
+      let written = 0;
+      if (!resp.body) {
+        await fs.promises.writeFile(staging, Buffer.alloc(0));
+      } else {
+        // fetch's DOM ReadableStream type and node:stream/web's are the same
+        // object at runtime but distinct in the type libs.
+        const body = resp.body as unknown as NodeWebReadableStream;
+        const counted = Readable.fromWeb(body);
+        counted.on("data", (chunk: Buffer) => {
+          written += chunk.length;
+        });
+        await pipeline(counted, fs.createWriteStream(staging));
+      }
+      const expected = Number(resp.headers.get("content-length"));
+      const encoded = (resp.headers.get("content-encoding") ?? "identity").toLowerCase() !== "identity";
+      if (!encoded && resp.headers.has("content-length") && Number.isFinite(expected) && written !== expected) {
+        throw new DazError(`incomplete download: got ${written} of ${expected} bytes`);
+      }
+      await fs.promises.rename(staging, dest);
+    } catch (err) {
+      await fs.promises.rm(staging, { force: true });
+      throw err;
     }
     return dest;
   }
