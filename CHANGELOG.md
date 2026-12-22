@@ -38,6 +38,12 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- **`engine: viewport` picture limitation documented (v3a0).** The render type,
+  active renderer and viewport camera are already restored after an engine or
+  camera override. The `engine` field in `openapi.yaml` now notes that a
+  viewport render can come back grey and untextured under the Iray draw
+  style (observed live; cause not confirmed).
+
 - **HTTP workers can no longer reach a freed pane (qp71).** Each Start creates a
   `ServerRunState`; every route handler (including companion-plugin routes and
   SSE streams) holds it open while it can touch the pane. Stop and pane
