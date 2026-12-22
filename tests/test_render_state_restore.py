@@ -35,6 +35,19 @@ class RenderStateRestoreTests(unittest.TestCase):
         for needle in ("getDrawStyle()", "getUserDrawStyle(_rs.styleIdx)", "DzIrayDrawStyle", "useTextures === true"):
             self.assertIn(needle, head)
 
+    def test_image_size_override_is_restored(self):
+        # bd jez7: width/height override must not leak into render options.
+        head = SRC.split("renderStateGuardEndJs =")[0]
+        self.assertIn("size: {w: Number(opts.imageSize.width)", head)
+        self.assertIn("opts.imageSize = new QSize(_rs.size.w, _rs.size.h)", head)
+        # the override sits after the snapshot in both builders (guarded region)
+        pos = [m.start() for m in re.finditer(r"opts\.imageSize = new QSize\(width, height\)", SRC)]
+        snaps = [m.start() for m in re.finditer(r"script \+= renderStateSnapshotJs;", SRC)]
+        self.assertEqual(len(pos), 2)
+        self.assertEqual(len(snaps), 2)
+        for sn, ov in zip(snaps, pos):
+            self.assertLess(sn, ov)
+
 
 if __name__ == "__main__":
     unittest.main()

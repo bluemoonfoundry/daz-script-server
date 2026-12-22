@@ -38,6 +38,9 @@ All notable changes to DazScript Server are documented here.
 
 ### Fixed
 
+- **A `width`/`height` render override no longer leaks (jez7).** `POST /render`
+  and `/render/animation` restore `DzRenderOptions.imageSize` after the job,
+  also when it fails. Verified live on DS4 (viewport and Iray).
 - **`engine: viewport` no longer returns a grey picture under the Iray draw
   style (v3a0).** The NVIDIA Iray draw style draws no textures into a
   ScreenShot render. The render now switches the viewport to Texture Shaded
