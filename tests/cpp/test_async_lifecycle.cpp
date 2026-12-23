@@ -212,6 +212,43 @@ static void testReportFileTruncatedOnAccept() {
 	CHECK(QFile(path).size() == 0);
 }
 
+static void testRejectedSubmitKeepsReportFile() {
+	QTemporaryDir dir;
+	CHECK(dir.isValid());
+	const QString path = QDir(dir.path()).filePath(QString::fromLatin1("keep.jsonl"));
+	const QByteArray content("{\"existing\":true}\n");
+	{
+		QFile f(path);
+		CHECK(f.open(QIODevice::WriteOnly));
+		f.write(content);
+	}
+	AsyncRequestManager m(nullptr);
+	for (int i = 0; i < m.maxQueueDepth(); ++i)
+		submitScript(m);
+	AsyncRequestManager::SubmitResult r =
+		m.submit(QString::fromLatin1("1"), QString(), path, QVariantMap(),
+		         QString::fromLatin1("req"), QString::fromLatin1("corr"));
+	CHECK(!r.accepted);
+	QFile f(path);
+	CHECK(f.open(QIODevice::ReadOnly));
+	CHECK(f.readAll() == content);
+}
+
+static void testReportInitFailureReleasesReservation() {
+	QTemporaryDir dir;
+	CHECK(dir.isValid());
+	const QString bad = QDir(dir.path()).filePath(QString::fromLatin1("no/such/dir/r.jsonl"));
+	AsyncRequestManager m(nullptr);
+	for (int i = 0; i < m.maxQueueDepth() - 1; ++i)
+		submitScript(m);
+	AsyncRequestManager::SubmitResult r =
+		m.submit(QString::fromLatin1("1"), QString(), bad, QVariantMap(),
+		         QString::fromLatin1("req"), QString::fromLatin1("corr"));
+	CHECK(!r.accepted);
+	CHECK(r.error.contains(QString::fromLatin1("Cannot initialize reportFile")));
+	submitScript(m); // the last slot must still be free
+}
+
 static void quiet(QtMsgType, const QMessageLogContext&, const QString&) {}
 
 int main() {
@@ -228,6 +265,8 @@ int main() {
 	testCancelAllPending();
 	testStaleThenLateCompletion();
 	testReportFileTruncatedOnAccept();
+	testRejectedSubmitKeepsReportFile();
+	testReportInitFailureReleasesReservation();
 	if (g_failures) {
 		std::fprintf(stderr, "%d check(s) failed\n", g_failures);
 		return 1;

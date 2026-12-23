@@ -308,7 +308,9 @@ private:
     bool hasCapacityLocked(int n, QString* error) const;
     // Takes m_mutex: checks capacity, stamps id/server instance/submit time,
     // queues req and wakes the main thread. submit() and submitRender().
-    SubmitResult enqueue(AsyncRequest req, const QString& idPrefix);
+    // hasReservation: the caller holds a slot in m_reservedSlots, released here.
+    SubmitResult enqueue(AsyncRequest req, const QString& idPrefix,
+                         bool hasReservation = false);
 
     QObject* m_notifyTarget; // DzScriptServerPane*
 
@@ -316,6 +318,9 @@ private:
     QQueue<QString>             m_queue;
     QString                     m_currentId;
     QString                     m_serverInstanceId;
+    // Slots claimed by submit() while it initializes a report file outside
+    // m_mutex; counted by hasCapacityLocked() so capacity can't be oversold.
+    int                         m_reservedSlots = 0;
     mutable QMutex              m_mutex;
 
     const int m_maxQueueDepth;

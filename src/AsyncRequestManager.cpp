@@ -58,8 +58,9 @@ AsyncRequestManager::SubmitResult AsyncRequestManager::submit(
     // The report file is an explicit per-job event stream. Own its
     // lifecycle from submission so stale events from an earlier run can
     // never appear in this request's observation record. Done before taking
-    // m_mutex: file I/O must not block status polls (yau7.2.6). A request
-    // rejected below (queue full) has still had its report file emptied.
+    // m_mutex: file I/O must not block status polls (yau7.2.6). A slot is
+    // reserved first so a request that would be rejected for capacity never
+    // touches an existing report file.
     if (!reportFile.isEmpty()) {
         if (!scriptFile.isEmpty() &&
             comparablePath(reportFile).compare(
@@ -67,8 +68,17 @@ AsyncRequestManager::SubmitResult AsyncRequestManager::submit(
             r.error = "reportFile must not be the scriptFile";
             return r;
         }
+        {
+            QMutexLocker locker(&m_mutex);
+            if (!hasCapacityLocked(1, &r.error)) return r;
+            ++m_reservedSlots;
+        }
         QFile report(reportFile);
         if (!report.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            {
+                QMutexLocker locker(&m_mutex);
+                --m_reservedSlots;
+            }
             r.error = QString("Cannot initialize reportFile: %1").arg(reportFile);
             return r;
         }
@@ -86,39 +96,41 @@ AsyncRequestManager::SubmitResult AsyncRequestManager::submit(
         req.args.insert("__dssReportFile", reportFile);
         req.progressSource = PROGRESS_REPORT;
     }
-    return enqueue(req, idPrefix);
+    return enqueue(req, idPrefix, !reportFile.isEmpty());
 }
 
 bool AsyncRequestManager::hasCapacityLocked(int n, QString* error) const
 {
     const bool batch = n > 1;
-    if (m_queue.size() + n > m_maxQueueDepth) {
+    if (m_queue.size() + m_reservedSlots + n > m_maxQueueDepth) {
         *error = batch
             ? QString("Queue full: %1 requests pending, batch of %2 needs %2 free slots (max %3)")
-                  .arg(m_queue.size()).arg(n).arg(m_maxQueueDepth)
+                  .arg(m_queue.size() + m_reservedSlots).arg(n).arg(m_maxQueueDepth)
             : QString("Queue full: %1 requests pending (max %2)")
-                  .arg(m_queue.size()).arg(m_maxQueueDepth);
+                  .arg(m_queue.size() + m_reservedSlots).arg(m_maxQueueDepth);
         return false;
     }
-    if (m_requests.size() + n > m_maxTrackedRequests) {
+    if (m_requests.size() + m_reservedSlots + n > m_maxTrackedRequests) {
         *error = batch
             ? QString("Too many tracked requests: %1, batch of %2 (max %3)")
-                  .arg(m_requests.size()).arg(n).arg(m_maxTrackedRequests)
+                  .arg(m_requests.size() + m_reservedSlots).arg(n).arg(m_maxTrackedRequests)
             : QString("Too many tracked requests: %1 (max %2)")
-                  .arg(m_requests.size()).arg(m_maxTrackedRequests);
+                  .arg(m_requests.size() + m_reservedSlots).arg(m_maxTrackedRequests);
         return false;
     }
     return true;
 }
 
 AsyncRequestManager::SubmitResult AsyncRequestManager::enqueue(AsyncRequest req,
-                                                               const QString& idPrefix)
+                                                               const QString& idPrefix,
+                                                               bool hasReservation)
 {
     SubmitResult r;
     r.accepted    = false;
     r.submittedAt = 0;
     {
         QMutexLocker locker(&m_mutex);
+        if (hasReservation) --m_reservedSlots; // converted into a real entry below
         if (!hasCapacityLocked(1, &r.error)) return r;
 
         req.id               = MetricsCollector::generateAsyncId(idPrefix);
