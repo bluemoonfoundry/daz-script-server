@@ -417,6 +417,19 @@ class FakeScene:
                                        ("recipe:figures", lambda s: {"figures": self.figures}),
                                        ("asset_finder:", self._cms))
         self._client.scene = self
+        # Viewport camera the facade reads/restores around a render.
+        self.viewport_label: str | None = "Perspective View"
+        self.viewport_sets: list[str] = []
+
+    def viewport_camera(self):
+        from types import SimpleNamespace
+        if self.viewport_label is None:
+            return None
+        return SimpleNamespace(label=self.viewport_label)
+
+    def set_viewport_camera(self, camera):
+        self.viewport_sets.append(camera)
+        self.viewport_label = camera
 
     @staticmethod
     def _paths(script: str) -> list:
