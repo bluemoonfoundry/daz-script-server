@@ -356,6 +356,14 @@ class Smoke:
             st["scene_stream"] = resp is not None
 
         def submit():
+            # Pre-job state: a render override is restored when the job ends
+            # (RenderScriptBuilder _restoreRenderState), so the live read
+            # afterwards must equal this, not the requested engine.
+            pre = self.rs.render_engine_state()
+            check(pre.get("status") != "unavailable", f"pre-job readback unavailable: {pre}")
+            st["pre"] = {"render_type": pre["render_type"]["raw"],
+                         "renderer_class": pre["active_renderer"]["class_name"],
+                         "resolution": self.rs.resolution}
             kw = {"width": RENDER_SIZE, "height": RENDER_SIZE, "engine": engine}
             if engine == "iray":
                 kw["iray_samples"] = IRAY_SAMPLES
@@ -396,19 +404,26 @@ class Smoke:
             check(isinstance(rb, dict), f"render result has no engine readback: {res!r}")
             check(rb.get("status") == want_status and rb.get("engine") == want_engine,
                   f"job readback {rb.get('status')}/{rb.get('engine')}, want {want_status}/{want_engine}")
-            # Independent read after the change, outside the render job.
-            live = self.rs.render_engine_state()
-            check(live.get("status") == want_status and live.get("engine") == want_engine,
-                  f"live readback {live.get('status')}/{live.get('engine')}, want {want_status}/{want_engine}")
-            check(live["render_type"]["raw"] == want_type,
-                  f"live renderType {live['render_type']['raw']} != {want_type}")
+            check((rb.get("render_type") or {}).get("raw") == want_type,
+                  f"job renderType {(rb.get('render_type') or {}).get('raw')} != {want_type}")
             if want_class:
-                check(live["active_renderer"]["class_name"] == want_class,
-                      f"live renderer {live['active_renderer']['class_name']} != {want_class}")
-            check(self.rs.resolution == {"width": RENDER_SIZE, "height": RENDER_SIZE},
-                  f"live resolution {self.rs.resolution}")
-            return {"render_type": live["render_type"]["raw"],
-                    "renderer": live["active_renderer"]["class_name"]}
+                got_cls = (rb.get("active_renderer") or {}).get("class_name")
+                check(got_cls == want_class, f"job renderer {got_cls} != {want_class}")
+            # Independent read after the job, outside it. The job restores
+            # the engine/type and image size it changed, so this must equal
+            # the pre-job state, not the requested engine.
+            pre = st.get("pre")
+            check(pre is not None, "no pre-job snapshot")
+            live = self.rs.render_engine_state()
+            got = (live["render_type"]["raw"], live["active_renderer"]["class_name"])
+            want = (pre["render_type"], pre["renderer_class"])
+            check(got == want, f"live settings after render {got} != pre-job {want} (override not restored)")
+            check(self.rs.resolution == pre["resolution"],
+                  f"live resolution {self.rs.resolution} != pre-job {pre['resolution']}")
+            differs = (want_type != pre["render_type"]
+                       or bool(want_class and want_class != pre["renderer_class"]))
+            return {"restored_to": {"render_type": got[0], "renderer": got[1]},
+                    "override_differs_from_initial": bool(differs)}
 
         def iray_samples_readback():
             rb = ((st.get("body") or {}).get("result") or {}).get("iray_samples")

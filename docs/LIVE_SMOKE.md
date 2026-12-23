@@ -26,9 +26,16 @@ output filename). It:
 
 1. snapshots `renderType`, the active renderer class, resolution and output
    path (`render/snapshot_settings`). If the snapshot fails, no renders run.
-2. after each render, compares the job's engine readback and a fresh
-   `DazRenderSettings.render_engine_state()` against the expected
-   `(status, engine, renderType, renderer class)` for that engine.
+2. reads the settings before each render submit, then after the render:
+   - compares the **job's** engine readback (taken inside the job, while the
+     override is active) against the expected
+     `(status, engine, renderType, renderer class)` for the requested engine;
+   - compares a fresh `DazRenderSettings.render_engine_state()` and the image
+     size against the **pre-job** values. A render override is restored when
+     the job ends, so the requested engine is *not* expected to stay active.
+     The step records `override_differs_from_initial`; it is only a real
+     restore test when that is `true`, so run at least two engines, or start
+     from a Studio set to a different engine.
 3. restores the snapshot and reads every field back
    (`render/restore_settings`). This runs in a `finally`, so it happens even
    when a render fails.
