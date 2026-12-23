@@ -268,6 +268,31 @@ class TestRender(FacadeCase):
         self.assertEqual(len(out), 3)
         self.assertEqual(self.mock.call_count, 3)
 
+    def test_wait_restores_previous_viewport_camera(self):
+        scene = self.applied()
+        scene.viewport_label = "Front View"
+        render(RS, scene)
+        self.assertEqual(scene.viewport_sets, ["Front View"])
+
+    def test_viewport_restored_when_a_shot_fails(self):
+        scene = self.applied()
+        scene.viewport_label = "Front View"
+        self.mock.side_effect = RuntimeError("boom")
+        with self.assertRaises(RuntimeError):
+            render(RS, scene)
+        self.assertEqual(scene.viewport_sets, ["Front View"])
+
+    def test_no_wait_leaves_viewport_alone(self):
+        scene = self.applied()
+        render(RS, scene, wait=False)
+        self.assertEqual(scene.viewport_sets, [])
+
+    def test_no_active_viewport_is_not_an_error(self):
+        scene = self.applied()
+        scene.viewport_label = None
+        render(RS, scene)
+        self.assertEqual(scene.viewport_sets, [])
+
     def test_shot_render_override_merges_over_top_level(self):
         out = render(RS, self.applied(), wait=False)
         kw = self.mock.call_args_list[1].kwargs

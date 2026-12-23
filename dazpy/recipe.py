@@ -59,7 +59,7 @@ from ._scene_check import (CheckFinding, CheckReport, engine_name, findings_for_
                            lighting_findings)
 from ._client import DazClient
 from ._script_builder import ScriptBuilder
-from .exceptions import RecipeNotAppliedError, RecipeValidationError, SceneCheckError
+from .exceptions import DazError, RecipeNotAppliedError, RecipeValidationError, SceneCheckError
 
 if TYPE_CHECKING:
     from ._scene import DazScene
@@ -775,6 +775,10 @@ def render(recipe: SceneRecipe | dict, scene: DazScene, *, shots: Sequence[str] 
     A ``recipe_version: 2`` recipe's asset references are resolved first (as in
     :func:`observe`, through *finder* when given), so this can raise
     :class:`RecipeValidationError` when one cannot be resolved.
+
+    With *wait* the viewport camera is restored after the last shot (Studio
+    leaves it on the shot camera). With ``wait=False`` the renders are still
+    running on return, so the viewport is left alone.
     """
     model = _checked(recipe, None)
     chosen = _choose(model, shots)
@@ -791,12 +795,22 @@ def render(recipe: SceneRecipe | dict, scene: DazScene, *, shots: Sequence[str] 
     if dirs:
         scene._client.execute(_mkdir_script(dirs))
     out: list[ShotRender] = []
-    for shot in chosen:
-        width, height = _pick(model, shot, "resolution") or (0, 0)
-        label = _camera_label(model, live, shot.camera)
-        result = render_api.render(
-            scene._client, shot.output, camera=label, engine=_pick(model, shot, "engine") or "",
-            width=width, height=height, iray_samples=_pick(model, shot, "iray_samples") or 0,
-            wait=wait, timeout=timeout)
-        out.append(ShotRender(shot.id, label, shot.output, result))
+    # POST /render switches the viewport to the shot camera and does not switch
+    # back; remember the viewport camera so we can restore it (wait=True only).
+    previous_view = scene.viewport_camera() if wait else None
+    try:
+        for shot in chosen:
+            width, height = _pick(model, shot, "resolution") or (0, 0)
+            label = _camera_label(model, live, shot.camera)
+            result = render_api.render(
+                scene._client, shot.output, camera=label, engine=_pick(model, shot, "engine") or "",
+                width=width, height=height, iray_samples=_pick(model, shot, "iray_samples") or 0,
+                wait=wait, timeout=timeout)
+            out.append(ShotRender(shot.id, label, shot.output, result))
+    finally:
+        if previous_view is not None:
+            try:
+                scene.set_viewport_camera(previous_view.label)
+            except DazError:
+                pass
     return out
