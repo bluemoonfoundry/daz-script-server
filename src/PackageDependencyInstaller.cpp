@@ -19,11 +19,16 @@ QString PackageDependencyInstaller::statusFilePath() const {
 }
 
 bool PackageDependencyInstaller::isAlreadyResolved() const {
-	if (!QFileInfo(venvPythonPath()).exists()) {
+	return isResolvedFor(venvPythonPath(), statusFilePath(), m_dependencies);
+}
+
+bool PackageDependencyInstaller::isResolvedFor(const QString &venvPython, const QString &statusPath,
+	const QStringList &dependencies) {
+	if (!QFileInfo(venvPython).exists()) {
 		return false;
 	}
 
-	QFile statusFile(statusFilePath());
+	QFile statusFile(statusPath);
 	if (!statusFile.open(QIODevice::ReadOnly)) {
 		return false;
 	}
@@ -36,11 +41,9 @@ bool PackageDependencyInstaller::isAlreadyResolved() const {
 		return false;
 	}
 
-	QStringList cachedDeps;
-	for (const QVariant &dep : status.value(QString::fromLatin1("dependencies")).toList()) {
-		cachedDeps << dep.toString();
-	}
-	QStringList currentDeps = m_dependencies;
+	// toStringList() builds the list inside Qt; see writeStatusFile().
+	QStringList cachedDeps = status.value(QString::fromLatin1("dependencies")).toStringList();
+	QStringList currentDeps = dependencies;
 	currentDeps.sort();
 	cachedDeps.sort();
 	return currentDeps == cachedDeps;
@@ -53,11 +56,12 @@ void PackageDependencyInstaller::writeStatusFile(bool success, const QString &st
 		status["step"] = step;
 		status["error"] = errorMessage;
 	}
-	QVariantList depsList;
-	for (const QString &dep : m_dependencies) {
-		depsList << dep;
-	}
-	status["dependencies"] = depsList;
+	// A QStringList, not a QVariantList: QList<QVariant> boxes every element
+	// with an inlined `new` from this module's CRT, and the enclosing QVariant
+	// is destroyed inside QtCore4 (msvcr100), which then free()s those nodes
+	// -- cross-CRT heap corruption that aborted DAZ Studio 4 on every
+	// successful dependency install. QString elements live inline in the list.
+	status["dependencies"] = m_dependencies;
 
 	QFile statusFile(statusFilePath());
 	if (statusFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {

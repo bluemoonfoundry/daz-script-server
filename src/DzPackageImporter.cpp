@@ -357,20 +357,16 @@ DzError DzPackageImporter::read(const QString &filename, const DzFileIOSettings 
 		return DZ_USER_CANCELLED_OPERATION;
 	}
 
-	ZipInstaller::CommitResult commitResult = installer.commit(stage.packageId, stage.stagingDir);
-	if (!commitResult.success) {
-		PortableFs::removeRecursively(stage.stagingDir);
-		QMessageBox::critical(nullptr, QString::fromLatin1("Package Error"), commitResult.errorMessage);
-		return DZ_OPERATION_FAILED_ERROR;
-	}
-
 	QProgressDialog progress(QString::fromLatin1("Preparing %1...").arg(manifest.value("displayName").toString()),
 		QString(), 0, 0, nullptr);
 	progress.setCancelButton(nullptr);
 	progress.setWindowModality(Qt::WindowModal);
 	progress.show();
 
+	// The toolchain does not depend on this package, so prepare it before
+	// commit() touches the existing install.
 	if (!ensureToolchainReady(errorMessage)) {
+		PortableFs::removeRecursively(stage.stagingDir);
 		QMessageBox::critical(nullptr, QString::fromLatin1("Package Error"),
 			QString::fromLatin1("Could not prepare the Python toolchain: %1").arg(errorMessage));
 		return DZ_OPERATION_FAILED_ERROR;
@@ -378,12 +374,37 @@ DzError DzPackageImporter::read(const QString &filename, const DzFileIOSettings 
 
 	QStringList dependencies;
 	PackageManifest::readDependencies(manifest.value("dependencies"), dependencies, errorMessage); // validated in readManifest()
-	if (!ensureDependencies(stage.packageId, commitResult.finalPackageDir, dependencies, errorMessage)) {
-		QMessageBox::critical(nullptr, QString::fromLatin1("Package Error"),
-			QString::fromLatin1("Could not prepare %1's Python environment: %2")
-				.arg(manifest.value("displayName").toString()).arg(errorMessage));
+
+	ZipInstaller::CommitResult commitResult = installer.commit(stage.packageId, stage.stagingDir);
+	if (!commitResult.success) {
+		PortableFs::removeRecursively(stage.stagingDir);
+		QMessageBox::critical(nullptr, QString::fromLatin1("Package Error"), commitResult.errorMessage);
 		return DZ_OPERATION_FAILED_ERROR;
 	}
+
+	// commit() kept the displaced install (venv and status cache included).
+	// Reuse its environment when the same dependencies are already resolved;
+	// otherwise ensureDependencies() builds a fresh venv and the old one stays
+	// untouched until that succeeds.
+	if (!commitResult.previousPackageDir.isEmpty()
+		&& PackageDependencyInstaller::isResolvedFor(
+			QDir(commitResult.previousPackageDir).filePath(PackagePaths::venvPythonRelativePath()),
+			QDir(commitResult.previousPackageDir).filePath(".venv_status.json"), dependencies)) {
+		ZipInstaller::adoptEnvironment(commitResult);
+	}
+
+	if (!ensureDependencies(stage.packageId, commitResult.finalPackageDir, dependencies, errorMessage)) {
+		const bool restored = installer.rollback(stage.packageId, commitResult);
+		QMessageBox::critical(nullptr, QString::fromLatin1("Package Error"),
+			QString::fromLatin1("Could not prepare %1's Python environment: %2%3")
+				.arg(manifest.value("displayName").toString()).arg(errorMessage)
+				.arg(restored ? (commitResult.previousPackageDir.isEmpty()
+						? QString() : QString::fromLatin1("\nThe previous version was restored."))
+					: QString::fromLatin1("\nThe previous version could not be restored; it is kept at %1.")
+						.arg(commitResult.previousPackageDir)));
+		return DZ_OPERATION_FAILED_ERROR;
+	}
+	ZipInstaller::discardPrevious(commitResult);
 
 	const QString dspRunnerPath = writeDspRunner(errorMessage);
 	if (dspRunnerPath.isEmpty()) {

@@ -89,5 +89,49 @@ class PackageImporterOrderTest(unittest.TestCase):
                     "the staging dir")
 
 
+class PreviousInstallPreservedTest(unittest.TestCase):
+    """daz-script-server-p5lq: a failed dependency refresh must not cost the
+    user the previous install (package dir, venv and status cache)."""
+
+    def setUp(self):
+        with open(IMPORTER_CPP, encoding="utf-8") as f:
+            self.body = read_body(f.read())
+        with open(os.path.join(ROOT, "src", "ZipInstaller.cpp"), encoding="utf-8") as f:
+            self.zip_src = f.read()
+
+    def test_commit_keeps_displaced_install(self):
+        start = self.zip_src.index("ZipInstaller::CommitResult ZipInstaller::commit(")
+        end = self.zip_src.index("void ZipInstaller::discardPrevious")
+        commit = self.zip_src[start:end]
+        self.assertNotIn("removeRecursively", commit,
+                         "commit() must not delete the displaced install")
+        self.assertIn("result.previousPackageDir = displacedDir", commit)
+
+    def test_toolchain_prepared_before_commit(self):
+        self.assertLess(self.body.index("ensureToolchainReady("),
+                        self.body.index(COMMIT_CALL))
+
+    def test_dependency_failure_rolls_back(self):
+        deps_at = self.body.index("if (!ensureDependencies(")
+        block = self.body[deps_at:self.body.index("return DZ_OPERATION_FAILED_ERROR;", deps_at)]
+        self.assertIn("installer.rollback(", block)
+
+    def test_previous_discarded_only_after_dependencies_succeed(self):
+        deps_at = self.body.index("if (!ensureDependencies(")
+        fail_end = self.body.index("return DZ_OPERATION_FAILED_ERROR;", deps_at)
+        discard_at = self.body.index("ZipInstaller::discardPrevious(")
+        self.assertGreater(discard_at, fail_end)
+
+    def test_resolver_cache_adopted_only_when_deps_match(self):
+        adopt_at = self.body.index("ZipInstaller::adoptEnvironment(")
+        self.assertIn("isResolvedFor(", self.body[:adopt_at])
+        self.assertLess(adopt_at, self.body.index("if (!ensureDependencies("))
+
+    def test_rollback_restores_previous_dir(self):
+        start = self.zip_src.index("bool ZipInstaller::rollback(")
+        body = self.zip_src[start:self.zip_src.index("bool ZipInstaller::adoptEnvironment")]
+        self.assertIn("QDir().rename(commit.previousPackageDir, finalDir)", body)
+
+
 if __name__ == "__main__":
     unittest.main()

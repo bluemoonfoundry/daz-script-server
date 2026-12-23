@@ -314,10 +314,11 @@ ZipInstaller::CommitResult ZipInstaller::commit(const QString &packageId, const 
 	const QString finalDir = packagesDir.filePath(packageId);
 
 	if (QFileInfo(finalDir).exists()) {
-		// Overwrite-by-id: move the existing install aside, swap the staged
-		// one into place, then discard the displaced one -- so a rename
-		// failure on either leg leaves a recognizable `.old-<uuid>` directory
-		// behind rather than a half-replaced or lost package.
+		// Overwrite-by-id: move the existing install aside and swap the staged
+		// one into place. The displaced one is kept (result.previousPackageDir)
+		// until the caller has prepared the new install's environment, so a
+		// failure on either leg, or later, leaves a recognizable
+		// `.old-<uuid>` directory rather than a half-replaced or lost package.
 		const QString displacedDir = packagesDir.filePath(
 			packageId + QString::fromLatin1(".old-") + newUuidNoBraces());
 		if (!QDir().rename(finalDir, displacedDir)) {
@@ -330,7 +331,7 @@ ZipInstaller::CommitResult ZipInstaller::commit(const QString &packageId, const 
 			result.errorMessage = QString::fromLatin1("Could not move staged package into place: %1").arg(finalDir);
 			return result;
 		}
-		PortableFs::removeRecursively(displacedDir);
+		result.previousPackageDir = displacedDir;
 	} else if (!QDir().rename(stagingDir, finalDir)) {
 		result.errorMessage = QString::fromLatin1("Could not move staged package into place: %1").arg(finalDir);
 		return result;
@@ -339,4 +340,46 @@ ZipInstaller::CommitResult ZipInstaller::commit(const QString &packageId, const 
 	result.success = true;
 	result.finalPackageDir = finalDir;
 	return result;
+}
+
+void ZipInstaller::discardPrevious(const CommitResult &commit)
+{
+	if (!commit.previousPackageDir.isEmpty()) {
+		PortableFs::removeRecursively(commit.previousPackageDir);
+	}
+}
+
+bool ZipInstaller::rollback(const QString &packageId, const CommitResult &commit) const
+{
+	const QString finalDir = QDir(m_packagesDir).filePath(packageId);
+	if (!commit.finalPackageDir.isEmpty()) {
+		PortableFs::removeRecursively(finalDir);
+	}
+	if (commit.previousPackageDir.isEmpty()) {
+		return true;
+	}
+	return QDir().rename(commit.previousPackageDir, finalDir);
+}
+
+bool ZipInstaller::adoptEnvironment(const CommitResult &commit)
+{
+	if (commit.previousPackageDir.isEmpty()) {
+		return false;
+	}
+	const QDir previous(commit.previousPackageDir);
+	const QDir current(commit.finalPackageDir);
+	// An archive that ships its own venv/ or status file wins.
+	if (current.exists(QString::fromLatin1("venv")) || current.exists(QString::fromLatin1(".venv_status.json"))) {
+		return false;
+	}
+	if (!QDir().rename(previous.filePath(QString::fromLatin1("venv")), current.filePath(QString::fromLatin1("venv")))) {
+		return false;
+	}
+	if (!QDir().rename(previous.filePath(QString::fromLatin1(".venv_status.json")),
+			current.filePath(QString::fromLatin1(".venv_status.json")))) {
+		// Without the status file the venv is just re-resolved; put it back.
+		QDir().rename(current.filePath(QString::fromLatin1("venv")), previous.filePath(QString::fromLatin1("venv")));
+		return false;
+	}
+	return true;
 }

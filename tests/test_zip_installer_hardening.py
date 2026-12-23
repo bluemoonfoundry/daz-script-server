@@ -95,5 +95,26 @@ class CheckedWritesTest(unittest.TestCase):
             self.assertEqual(bare.findall(read_src(name)), [], name)
 
 
+class StatusFileCrtSafetyTest(unittest.TestCase):
+    """The status file must not build a QVariantList in this module: its
+    elements are allocated by this CRT and freed by QtCore4's (msvcr100),
+    which aborted DS4 4.24 after every successful dependency install."""
+
+    def test_no_qvariantlist_in_dependency_installer(self):
+        src = read_src("PackageDependencyInstaller.cpp")
+        code = "\n".join(l for l in src.splitlines() if not l.strip().startswith("//"))
+        self.assertNotIn("QVariantList", code)
+        self.assertNotIn(".toList()", code)
+
+    def test_string_list_serialized_without_to_list(self):
+        with open(os.path.join(ROOT, "include", "JsonStd.h"), encoding="utf-8") as f:
+            src = f.read()
+        start = src.index("case QVariant::StringList:")
+        branch = src[start:src.index("case QVariant::List:", start)]
+        code = "\n".join(l for l in branch.splitlines() if not l.strip().startswith("//"))
+        self.assertIn("toStringList()", code)
+        self.assertNotIn("toList()", code)
+
+
 if __name__ == "__main__":
     unittest.main()

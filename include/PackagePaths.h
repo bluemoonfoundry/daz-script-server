@@ -28,6 +28,10 @@ public:
 	// against this package's dependencies.
 	static QString packageVenvPythonPath(const QString &packageId);
 
+	// The venv python's path relative to a package directory, for checking a
+	// package dir that is not (or no longer) at packageDir(id).
+	static QString venvPythonRelativePath();
+
 	// Ensures baseDir() (and its bin/ subdirectory) exist on disk.
 	// Returns false if creation failed.
 	static bool ensureBaseDirExists();
