@@ -35,6 +35,11 @@ public:
 	// automatically, the caller should not include it. Emits finished()
 	// exactly once when done (including the lazy-skip fast path); never
 	// blocks the caller's thread.
+	// True if the venv python and status file at these paths record a
+	// successful resolution of exactly `dependencies`. Lets the importer
+	// decide whether a displaced install's environment can be reused.
+	static bool isResolvedFor(const QString &venvPython, const QString &statusFile, const QStringList &dependencies);
+
 	void run(const QString &packageId, const QString &packageDir, const QStringList &dependencies);
 
 signals:

@@ -31,12 +31,16 @@ QString PackagePaths::packageVenvDir(const QString &packageId) {
 	return QDir(packageDir(packageId)).filePath("venv");
 }
 
-QString PackagePaths::packageVenvPythonPath(const QString &packageId) {
+QString PackagePaths::venvPythonRelativePath() {
 #ifdef Q_OS_WIN
-	return QDir(packageVenvDir(packageId)).filePath("Scripts/python.exe");
+	return QString::fromLatin1("venv/Scripts/python.exe");
 #else
-	return QDir(packageVenvDir(packageId)).filePath("bin/python");
+	return QString::fromLatin1("venv/bin/python");
 #endif
+}
+
+QString PackagePaths::packageVenvPythonPath(const QString &packageId) {
+	return QDir(packageDir(packageId)).filePath(venvPythonRelativePath());
 }
 
 bool PackagePaths::ensureBaseDirExists() {

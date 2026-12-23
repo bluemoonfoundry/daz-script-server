@@ -19,11 +19,16 @@ QString PackageDependencyInstaller::statusFilePath() const {
 }
 
 bool PackageDependencyInstaller::isAlreadyResolved() const {
-	if (!QFileInfo(venvPythonPath()).exists()) {
+	return isResolvedFor(venvPythonPath(), statusFilePath(), m_dependencies);
+}
+
+bool PackageDependencyInstaller::isResolvedFor(const QString &venvPython, const QString &statusPath,
+	const QStringList &dependencies) {
+	if (!QFileInfo(venvPython).exists()) {
 		return false;
 	}
 
-	QFile statusFile(statusFilePath());
+	QFile statusFile(statusPath);
 	if (!statusFile.open(QIODevice::ReadOnly)) {
 		return false;
 	}
@@ -40,7 +45,7 @@ bool PackageDependencyInstaller::isAlreadyResolved() const {
 	for (const QVariant &dep : status.value(QString::fromLatin1("dependencies")).toList()) {
 		cachedDeps << dep.toString();
 	}
-	QStringList currentDeps = m_dependencies;
+	QStringList currentDeps = dependencies;
 	currentDeps.sort();
 	cachedDeps.sort();
 	return currentDeps == cachedDeps;

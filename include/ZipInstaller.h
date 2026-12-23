@@ -62,6 +62,11 @@ public:
 	struct CommitResult {
 		bool    success = false;
 		QString finalPackageDir;
+		// Set when commit() replaced an existing install: the displaced
+		// directory (venv and status cache included), kept intact so a failed
+		// dependency refresh can roll back. The caller must finish with
+		// discardPrevious() or rollback(); empty if nothing was replaced.
+		QString previousPackageDir;
 		QString errorMessage;
 	};
 
@@ -83,7 +88,24 @@ public:
 	// Atomically swaps stagingDir into <packagesDir>/<packageId>, replacing
 	// whatever was already there if anything (overwrite-by-id). Purely a
 	// filesystem operation.
+	// The displaced install is NOT deleted -- see CommitResult::previousPackageDir.
 	CommitResult commit(const QString &packageId, const QString &stagingDir) const;
+
+	// Deletes the displaced install once the new one is fully prepared.
+	static void discardPrevious(const CommitResult &commit);
+
+	// Removes the new install and moves the displaced one back to
+	// <packagesDir>/<packageId>, so the old version (venv included, which is
+	// path-bound and so only valid at that location) is usable again. With no
+	// displaced install it just removes the new one. Returns false if the old
+	// install could not be put back (it is then left at previousPackageDir).
+	bool rollback(const QString &packageId, const CommitResult &commit) const;
+
+	// Moves the displaced install's venv and .venv_status.json into the new
+	// install, so an unchanged dependency set is not re-resolved. Only call
+	// when the caller has verified the cached resolution still applies: the
+	// venv is no longer available to rollback() afterwards.
+	static bool adoptEnvironment(const CommitResult &commit);
 
 private:
 	QString m_packagesDir;
