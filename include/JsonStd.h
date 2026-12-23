@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <ctime>
 #include <QtCore/qstring.h>
+#include <QtCore/qstringlist.h>
 #include <QtCore/qvariant.h>
 #include <QtCore/qmap.h>
 #include <QtCore/qbytearray.h>
@@ -89,8 +90,20 @@ inline std::string variantToJson(const QVariant& v)
     }
     case QVariant::String:
         return "\"" + escape(qstrToStd(v.toString())) + "\"";
-    case QVariant::List:
     case QVariant::StringList: {
+        // Not via toList(): that builds a QList<QVariant> inside QtCore4 whose
+        // boxed nodes this module's CRT would then free (cross-CRT heap
+        // corruption on Studio 4). QString elements are stored inline.
+        const QStringList list = v.toStringList();
+        std::string s = "[";
+        for (int i = 0; i < list.size(); ++i) {
+            if (i > 0) s += ",";
+            s += "\"" + escape(qstrToStd(list.at(i))) + "\"";
+        }
+        s += "]";
+        return s;
+    }
+    case QVariant::List: {
         QVariantList list = v.toList();
         std::string s = "[";
         for (int i = 0; i < list.size(); ++i) {
