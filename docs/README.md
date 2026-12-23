@@ -24,7 +24,7 @@ Where each document lives. The full HTTP API reference is the top-level
 | [ARCHITECTURE.md](../ARCHITECTURE.md) | Threading model, request flow, job routes |
 | [LIVE_SMOKE.md](LIVE_SMOKE.md) | Live smoke matrix (`tests/smoke_live.py`) against DS4/DS6 before a release |
 | [smoke-results/](smoke-results/README.md) | Recorded smoke runs, one file per release and SDK |
-| [REVIEW_FOLLOWUPS.md](REVIEW_FOLLOWUPS.md) | Open findings from the 2026-11-19 repo review |
+| [REVIEW_FOLLOWUPS.md](REVIEW_FOLLOWUPS.md) | Historical: findings from the 2026-11-19 repo review, partly fixed since. Check `bd ready` for what is still open |
 
 ## Design and planning
 

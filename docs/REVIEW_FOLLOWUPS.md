@@ -1,5 +1,9 @@
 # Repo Review Follow-ups
 
+> **Historical report (2026-11-19).** Many items below have since been fixed,
+> and line numbers are as of `ec6d7f5`. Do not treat this list as the open
+> backlog: open work is tracked in beads (`bd ready`, `bd search <topic>`).
+
 Findings from the 2026-11-19 whole-repo review (code quality, docs, cleanup).
 Work these on a machine with the DAZ Studio SDKs so every C++ change can be
 built against SDK 4 and SDK 6 and exercised live, not guessed at.

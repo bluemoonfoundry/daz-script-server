@@ -121,11 +121,31 @@ stateDiagram-v2
     queued --> cancelled : DELETE /requests/{id}
     running --> completed : script returns
     running --> failed : script throws
-    running --> cancelled : cancel flag + killRender()
+    running --> cancel_requested : DELETE /requests/{id}
+    cancel_requested --> cancelled : render aborted by killRender()
+    cancel_requested --> completed_after_cancel_request : script returns anyway
+    cancel_requested --> failed : script throws
+    running --> stale : stuck-job timeout
+    cancel_requested --> stale : stuck-job timeout
+    stale --> completed_after_stale : script returns late
+    stale --> failed : script throws late
+    stale --> cancelled : render aborted late
     completed --> [*] : TTL 1h cleanup
     failed --> [*] : TTL 1h cleanup
     cancelled --> [*] : TTL 1h cleanup
+    completed_after_cancel_request --> [*] : TTL 1h cleanup
+    completed_after_stale --> [*] : TTL 1h cleanup
 ```
+
+A running script can't be interrupted, so `DELETE` only *requests* a stop
+(`cancel_requested`); the status then reports what really happened once the
+script returns. `stale` is not final either: the server stops waiting on a job
+after the stuck-job timeout (default 30 min), but if the script finishes later
+its real outcome replaces `stale` (the `completed_after_*` states). Long-pollers
+get the `success:false` / `JOB_STALE` answer instead of hanging. The terminal
+states are `completed`, `failed`, `cancelled`, `completed_after_cancel_request`
+and `completed_after_stale`. The source of truth is the `RequestStatus` enum
+in `include/AsyncRequestManager.h`.
 
 `AsyncRequestManager` owns the queue and the map of in-flight requests.
 A cleanup timer fires every 5 minutes and purges entries older than 1 hour.
@@ -189,8 +209,10 @@ flowchart TD
 - Thread-safe queue (`QMutex`) for incoming async work items
 - Map of `request_id → AsyncRequest` for status and result retrieval
 - TTL cleanup timer (Qt timer, fires on main thread)
-- Long-poll support: waiting `GET /requests/{id}/result?wait=true` calls block
-  in `QWaitCondition` until the result is available or the timeout fires
+- Long-poll support: `GET /requests/{id}/result?wait=true` holds the HTTP
+  worker in a sleep-poll loop (`ASYNC_RESULT_POLL_INTERVAL_MS`, 500 ms; no
+  `QWaitCondition`) until the request is terminal or `stale`, the timeout
+  fires, or the client disconnects
 
 ---
 
