@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "dazscriptserver",
+  "name": "Daz Script Server",
+  "source": {"type": "github-release", "repo": "bluemoonfoundry/daz-script-server"},
+  "health_port": 18811,
+  "existing": ["*DazScriptServer*.dll", "*DazScriptServer*.dylib"],
+  "variants": [
+    {
+      "id": "ds4",
+      "label": "Daz Studio 4.x",
+      "studio": {"major": 4, "min": "4.5"},
+      "release": "latest",
+      "artifacts": {
+        "windows": {"asset": "DazScriptServer-ds4-windows.dll", "install_as": "DazScriptServer.dll"},
+        "macos-arm64": {"asset": "DazScriptServer-ds4-macos-AppleSilicon.dylib", "install_as": "DazScriptServer.dylib"},
+        "macos-x86_64": {"asset": "DazScriptServer-ds4-macos-Intel.dylib", "install_as": "DazScriptServer.dylib"}
+      }
+    },
+    {
+      "id": "ds6-current",
+      "label": "Daz Studio 6.26 and newer",
+      "studio": {"major": 6, "min": "6.26"},
+      "release": "latest",
+      "artifacts": {
+        "windows": {"asset": "dsp_DazScriptServer-ds6.26-windows.dll", "install_as": "dsp_DazScriptServer.dll"},
+        "macos": {"asset": "libdsp_DazScriptServer-ds6.26-macos.dylib", "install_as": "libdsp_DazScriptServer.dylib"}
+      }
+    },
+    {
+      "id": "ds6-legacy",
+      "label": "Daz Studio 6.25 (last supported by plugin v2.9.3)",
+      "studio": {"major": 6, "min": "6.0", "max_exclusive": "6.26"},
+      "release": "v2.9.3",
+      "notes": "Studio 6.25 and 6.26 SDK ranges do not overlap; pair with `pip install dazpy==2.9.3`.",
+      "artifacts": {
+        "windows": {"asset": "dsp_DazScriptServer-ds6-windows.dll", "install_as": "dsp_DazScriptServer.dll"},
+        "macos-arm64": {"asset": "dsp_DazScriptServer-ds6-macos-AppleSilicon.dylib", "install_as": "libdsp_DazScriptServer.dylib"},
+        "macos-x86_64": {"asset": "dsp_DazScriptServer-ds6-macos-Intel.dylib", "install_as": "libdsp_DazScriptServer.dylib"}
+      }
+    }
+  ]
+}

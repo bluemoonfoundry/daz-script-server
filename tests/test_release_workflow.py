@@ -24,6 +24,7 @@ JOB_WRITE_SCOPES = {
     ("release-nightly.yml", "create-nightly-release"): {"contents"},
     ("publish-daz-ts.yml", "publish-npm"): {"id-token"},
     ("publish-daz-ts.yml", "github-release"): {"contents"},
+    ("build-installer.yml", "publish"): {"contents", "id-token", "attestations"},
 }
 # docs.yml deploys GitHub Pages from its only job, so its workflow-level block
 # carries the Pages scopes.
